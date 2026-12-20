@@ -11,13 +11,13 @@
     "react-dom": "^19.2.8"
   },
   "devDependencies": {
-    "@signalk/server-admin-ui-dependencies": "*",
+    "@signalk/server-admin-ui-dependencies": "^2.34.1",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
     "css-loader": "^7.0.0",
     "style-loader": "^4.0.0",
-    "ts-loader": "^9.6.0",
-    "typescript": "^6.0.3",
+    "ts-loader": "^10.0.0",
+    "typescript": "^7.1.2",
     "webpack": "^5.107.2",
     "webpack-cli": "^7.0.3"
   }
