@@ -5,8 +5,12 @@ const {
   buildPageNav,
   buildSleepWake,
   buildDisplaySelect,
-  resetCounters
+  resetCounters,
+  setGroupId,
+  decodeCounter
 } = require('../dist/n2k')
+
+setGroupId(Buffer.from('80d99efc', 'hex'))
 
 describe('PGN 61184 button event builders', () => {
   describe('buildSelectPreset', () => {
@@ -141,6 +145,10 @@ describe('PGN 126720 property command builders', () => {
       expect(() => buildDisplaySelect(NaN)).to.throw()
     })
 
+    it('throws for index above 255', () => {
+      expect(() => buildDisplaySelect(256)).to.throw()
+    })
+
     it('throws for Infinity', () => {
       expect(() => buildDisplaySelect(Infinity)).to.throw()
     })
@@ -172,5 +180,17 @@ describe('PGN 126720 property command builders', () => {
       const dispT5 = dispPayload[dispPayload.length - 2]
       expect(dispT5).to.equal(0x8e) // seq=0
     })
+  })
+})
+
+describe('decodeCounter', () => {
+  it('decodes valid counters', () => {
+    expect(decodeCounter(0x8e, 0)).to.equal(0)
+    expect(decodeCounter(0xfe, 0x7f)).to.equal(1023)
+  })
+  it('returns null for invalid bytes', () => {
+    expect(decodeCounter(0x00, 0)).to.equal(null)
+    expect(decodeCounter(0x8f, 0)).to.equal(null)
+    expect(decodeCounter(0x8e, 0x80)).to.equal(null)
   })
 })

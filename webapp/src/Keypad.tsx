@@ -19,8 +19,10 @@ function PresetButton({ index, onSelect, onSave }: {
 }) {
   const [isLongPress, setIsLongPress] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pressedRef = useRef(false)  // pointerdown started on this button
 
   const handlePointerDown = () => {
+    pressedRef.current = true
     setIsLongPress(false)
     timerRef.current = setTimeout(() => {
       setIsLongPress(true)
@@ -33,13 +35,15 @@ function PresetButton({ index, onSelect, onSave }: {
       clearTimeout(timerRef.current)
       timerRef.current = null
     }
-    if (!isLongPress) {
+    if (pressedRef.current && !isLongPress) {
       onSelect()
     }
+    pressedRef.current = false
     setIsLongPress(false)
   }
 
   const handlePointerLeave = () => {
+    pressedRef.current = false
     if (timerRef.current) {
       clearTimeout(timerRef.current)
       timerRef.current = null
@@ -53,6 +57,9 @@ function PresetButton({ index, onSelect, onSave }: {
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerLeave}
+      // detail === 0: click came from keyboard (Enter/Space), pointer clicks are handled above
+      onClick={e => { if (e.detail === 0) onSelect() }}
+      aria-label={`Preset ${index + 1} (long press to save)`}
     >
       {index + 1}
     </button>
@@ -63,16 +70,25 @@ export function Keypad() {
   const [state, setState] = useState<KeypadState | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
+  const feedbackTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const errorTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+
+  useEffect(() => () => {
+    clearTimeout(feedbackTimer.current)
+    clearTimeout(errorTimer.current)
+  }, [])
 
   const showFeedback = (msg: string) => {
     setFeedback(msg)
-    setTimeout(() => setFeedback(null), 1000)
+    clearTimeout(feedbackTimer.current)
+    feedbackTimer.current = setTimeout(() => setFeedback(null), 1000)
   }
 
   const handleError = (err: unknown) => {
     const msg = err instanceof Error ? err.message : 'Unknown error'
     setError(msg)
-    setTimeout(() => setError(null), 3000)
+    clearTimeout(errorTimer.current)
+    errorTimer.current = setTimeout(() => setError(null), 3000)
   }
 
   const refreshState = useCallback(async () => {
@@ -143,7 +159,7 @@ export function Keypad() {
   }
 
   if (!state) {
-    return <div className="keypad-container"><div className="keypad-loading">Loading...</div></div>
+    return <div className="keypad-container"><div className="keypad-loading">{error ?? 'Loading...'}</div></div>
   }
 
   return (
@@ -207,7 +223,7 @@ export function Keypad() {
 
         {/* Page navigation */}
         <div className="control-row page-row">
-          <button className="keypad-btn arrow-btn" onClick={() => handlePageNav('next')}>
+          <button className="keypad-btn arrow-btn" onClick={() => handlePageNav('previous')}>
             <svg viewBox="0 0 24 24" width="25" height="25">
               <path d="M12 8l-6 6h12z" fill="currentColor" />
             </svg>
@@ -224,7 +240,7 @@ export function Keypad() {
               <path d="M15 2v5h5" fill="none" stroke="currentColor" strokeWidth="2" />
             </svg>
           </div>
-          <button className="keypad-btn arrow-btn" onClick={() => handlePageNav('previous')}>
+          <button className="keypad-btn arrow-btn" onClick={() => handlePageNav('next')}>
             <svg viewBox="0 0 24 24" width="25" height="25">
               <path d="M12 16l6-6H6z" fill="currentColor" />
             </svg>

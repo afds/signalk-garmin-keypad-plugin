@@ -29,7 +29,7 @@ See [PROTOCOL.md](PROTOCOL.md) for detailed protocol documentation.
 
 ## Prerequisites
 
-- Signal K server with an NMEA 2000 gateway (e.g. Actisense NGT-1, Yacht Devices YDWG-02)
+- Signal K server with an NMEA 2000 gateway (e.g. Actisense NGT-1, Yacht Devices YDWG-02). Counter/fingerprint sync from raw frames only works with Actisense-format input; other gateways rely on the canboatjs-decoded payload, which may be truncated.
 - One or more Garmin GNX displays configured in a group
 
 > **Note:** The displays may need to have been grouped with a real Garmin GNX Keypad at least once before this plugin can control them. The group binding token and fingerprint are persisted in display NVM during initial pairing — without a prior pairing, these values may not exist for the plugin to discover. This is speculative and has not been confirmed.
@@ -39,8 +39,8 @@ See [PROTOCOL.md](PROTOCOL.md) for detailed protocol documentation.
 | Option | Description | Default |
 |---|---|---|
 | Source Address | NMEA 2000 source address for the keypad | 0 |
-| GNX Group ID | 4-byte group binding token (8 hex digits). Leave blank to auto-discover. | auto |
-| Display Count | Number of displays in the group. Set to 0 to auto-discover. | 0 |
+| GNX Group ID | 4-byte group binding token (8 hex digits). Leave blank to auto-discover. Sleep/wake and display commands are refused (503) until it is known. | auto |
+| Display Count | Number of displays in the group. Set to 0 to auto-discover. `/display/cycle` returns 409 while the count is unknown. | 0 |
 | Keypad Fingerprint | 2-byte keypad fingerprint (4 hex digits). Leave blank to auto-discover. | auto |
 
 ## REST API
@@ -54,7 +54,10 @@ All endpoints at `/plugins/signalk-garmin-keypad/`:
 | POST | `/preset/save` | `{ "index": 0-3 }` |
 | POST | `/page` | `{ "direction": "next" \| "previous" }` |
 | POST | `/display/cycle` | `{ "direction": "up" \| "down" }` |
+| POST | `/display/select` | `{ "index": 0-255 }` |
 | POST | `/power` | `{ "action": "sleep" \| "wake" }` |
+
+POST endpoints return 503 while the plugin is stopped.
 
 ## Development
 

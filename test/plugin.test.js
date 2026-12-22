@@ -101,7 +101,7 @@ describe('REST API endpoints', () => {
     plugin = pluginFactory(app)
     router = createMockRouter()
     plugin.registerWithRouter(router)
-    plugin.start({ sourceAddress: 5 })
+    plugin.start({ sourceAddress: 5, groupId: '80d99efc', displayCount: 3 })
   })
 
   afterEach(() => {
@@ -225,11 +225,11 @@ describe('REST API endpoints', () => {
       expect(res.body.displayIndex).to.equal(1)
     })
 
-    it('cycles up (decrements, clamped to 0 without displayCount)', () => {
+    it('cycles up (wraps to last display)', () => {
       const res = createMockRes()
       router._routes.post['/display/cycle'](createMockReq('POST', { direction: 'up' }), res)
       expect(res.body.ok).to.equal(true)
-      expect(res.body.displayIndex).to.equal(0) // clamped at 0
+      expect(res.body.displayIndex).to.equal(2)
     })
 
     it('returns 400 for invalid direction', () => {
@@ -254,3 +254,148 @@ describe('REST API endpoints', () => {
   })
 })
 
+
+// Builds a PGN 126720 0xe5 property message as canboatjs would decode it.
+function propMsg(name, value, seq, fp = [0xf9, 0xa9], group = '80d99efc', src = 10) {
+  const payload = Buffer.concat([
+    Buffer.from('080a0a0501030d' + group + '081f', 'hex'),
+    Buffer.from([name.length + 1]), Buffer.from(name + '\0', 'ascii'),
+    Buffer.from([0x23, 0x09, 0x01, value]),
+    Buffer.from([0x2e, 0x80, 0xb0, fp[0], fp[1], 0x8e + (seq & 7) * 0x10, seq >> 3])
+  ])
+  return { pgn: 126720, src, fields: { 'Manufacturer Code': 229, 'Command': 0xe5, 'Payload': payload } }
+}
+
+function trailer(pgn) {
+  const p = pgn['Payload']
+  const t = p.slice(p.length - 7)
+  return { fp: [t[3], t[4]], seq: (t[6] << 3) | ((t[5] - 0x8e) >> 4) }
+}
+
+describe('protocol state handling', () => {
+  let app, plugin, router
+  const post = (path, body) => {
+    const res = createMockRes()
+    router._routes.post[path](createMockReq('POST', body), res)
+    return res
+  }
+  const state = () => {
+    const res = createMockRes()
+    router._routes.get['/state']({}, res)
+    return res.body
+  }
+  const runMiddleware = (req) => {
+    const res = createMockRes()
+    let passed = false
+    router._middleware[0](req, res, () => { passed = true })
+    return { res, passed }
+  }
+
+  beforeEach(() => {
+    app = createMockApp()
+    plugin = pluginFactory(app)
+    router = createMockRouter()
+    plugin.registerWithRouter(router)
+  })
+  afterEach(() => plugin.stop())
+
+  it('refuses property commands until a group ID is known', () => {
+    plugin.start({})
+    expect(post('/power', { action: 'sleep' }).statusCode).to.equal(503)
+    expect(app.emitted).to.have.length(0)
+  })
+
+  it('discovers group ID only from messages with a valid GNX header', () => {
+    plugin.start({})
+    const bad = propMsg('gnx_sleep_mode_id', 1, 5)
+    bad.fields.Payload[0] = 0x09
+    app.emit('N2KAnalyzerOut', bad)
+    expect(post('/power', { action: 'sleep' }).statusCode).to.equal(503)
+    app.emit('N2KAnalyzerOut', propMsg('gnx_sleep_mode_id', 1, 5))
+    expect(post('/power', { action: 'sleep' }).body).to.deep.equal({ ok: true })
+  })
+
+  it('does not reuse a group ID from a previous start', () => {
+    plugin.start({ groupId: '80d99efc' })
+    plugin.stop()
+    plugin.start({})
+    expect(post('/power', { action: 'sleep' }).statusCode).to.equal(503)
+  })
+
+  it('rejects POSTs with 503 after stop', () => {
+    plugin.start({ groupId: '80d99efc' })
+    plugin.stop()
+    const { res, passed } = runMiddleware(createMockReq('POST', { action: 'sleep' }))
+    expect(passed).to.equal(false)
+    expect(res.statusCode).to.equal(503)
+    plugin.start({ groupId: '80d99efc' })
+    expect(runMiddleware(createMockReq('POST', {})).passed).to.equal(true)
+  })
+
+  it('accepts a 0x-prefixed group ID and fingerprint from config', () => {
+    plugin.start({ groupId: '0x80d99efc', fingerprint: '0xF9A9' })
+    post('/power', { action: 'sleep' })
+    expect(app.emitted[0]['Payload'].slice(7, 11).toString('hex')).to.equal('80d99efc')
+    expect(trailer(app.emitted[0]).fp).to.deep.equal([0xf9, 0xa9])
+  })
+
+  it('tracks fingerprint per property and ignores other groups', () => {
+    plugin.start({ groupId: '80d99efc' })
+    app.emit('N2KAnalyzerOut', propMsg('gnx_sleep_mode_id', 1, 40, [0x11, 0x22]))
+    app.emit('N2KAnalyzerOut', propMsg('gnx_selected_disp', 0, 70, [0x33, 0x44]))
+    app.emit('N2KAnalyzerOut', propMsg('gnx_selected_disp', 0, 900, [0x55, 0x66], 'deadbeef'))
+    post('/power', { action: 'sleep' })
+    post('/display/select', { index: 1 })
+    expect(trailer(app.emitted[0])).to.deep.equal({ fp: [0x11, 0x22], seq: 41 })
+    expect(trailer(app.emitted[1])).to.deep.equal({ fp: [0x33, 0x44], seq: 71 })
+  })
+
+  it('ignores invalid counter bytes instead of wrapping to 1023', () => {
+    plugin.start({ groupId: '80d99efc' })
+    const msg = propMsg('gnx_sleep_mode_id', 1, 10)
+    const p = msg.fields.Payload
+    p[p.length - 2] = 0x00
+    app.emit('N2KAnalyzerOut', msg)
+    post('/power', { action: 'sleep' })
+    expect(trailer(app.emitted[0]).seq).to.equal(0)
+  })
+
+  it('reads the counter at fixed offsets even with trailing padding', () => {
+    plugin.start({ groupId: '80d99efc' })
+    const msg = propMsg('gnx_sleep_mode_id', 1, 10)
+    msg.fields.Payload = Buffer.concat([msg.fields.Payload, Buffer.from([0xff, 0xff])])
+    app.emit('N2KAnalyzerOut', msg)
+    post('/power', { action: 'sleep' })
+    expect(trailer(app.emitted[0]).seq).to.equal(11)
+  })
+
+  it('a newer command cancels the pending retry of an older one', (done) => {
+    plugin.start({ groupId: '80d99efc' })
+    post('/power', { action: 'sleep' })
+    post('/power', { action: 'wake' })
+    setTimeout(() => {
+      // sleep, wake, wake-retry — no late sleep retry
+      const values = app.emitted.map(p => p['Payload'][13 + 1 + 17 + 1 + 3])
+      expect(values).to.deep.equal([0, 1, 1])
+      done()
+    }, 300)
+  })
+
+  it('keeps the target display when the first attempt is NACKed and a retry is pending', () => {
+    plugin.start({ groupId: '80d99efc', displayCount: 3 })
+    post('/display/cycle', { direction: 'down' })
+    app.emit('N2KAnalyzerOut', propMsg('gnx_selected_disp', 0, 20))
+    expect(state().activeDisplay).to.equal(1)
+    expect(post('/display/cycle', { direction: 'down' }).body.displayIndex).to.equal(2)
+  })
+
+  it('refuses display cycling when the display count is unknown', () => {
+    plugin.start({ groupId: '80d99efc' })
+    expect(post('/display/cycle', { direction: 'down' }).statusCode).to.equal(409)
+  })
+
+  it('rejects display index above 255 when count is unknown', () => {
+    plugin.start({ groupId: '80d99efc' })
+    expect(post('/display/select', { index: 256 }).statusCode).to.equal(400)
+  })
+})

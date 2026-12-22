@@ -198,9 +198,9 @@ configuration. All discovery is optional — values can be set manually in plugi
 
 | Parameter | Source | Mechanism |
 |-----------|--------|-----------|
-| Group ID | Any PGN 126720 (0xe5 or 0xe7) | Extract bytes 10–13 from first observed message |
+| Group ID | Any PGN 126720 (0xe5 or 0xe7) with a valid GNX header (08 0a 0a … 08 1f / 08 11) | Extract bytes 10–13 from first valid message; property commands are not sent until known |
 | Display count | `gnx_disp_cnt` property value in 0xe5 responses | Read value byte from property response payload |
-| Keypad fingerprint | Trailing bytes T3–T4 of 0xe5 responses | First property command is sent with zeroed fingerprint; display NACKs with stored fingerprint; retry with corrected value |
+| Keypad fingerprint | Trailing bytes T3–T4 of 0xe5 messages | Tracked per property, refreshed from every 0xe5 of our group. First command is sent with zeroed fingerprint; display NACKs with stored fingerprint; retry with corrected value |
 | Per-property counter | Trailing bytes T5–T6 of 0xe5 responses | Display rejects stale counters; counter from rejection is decoded and used for retry |
 | Display addresses | 0xe7 heartbeat with direction 0x01 | Source address of heartbeat sender is recorded |
 

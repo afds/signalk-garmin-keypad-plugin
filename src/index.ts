@@ -1,4 +1,4 @@
-import { PLUGIN_ID, PGN_FAST, DEFAULT_SRC, PROP_DISP_CNT, PROP_DISPLAY, PROP_SLEEP, parseGroupId } from "./protocol";
+import { PLUGIN_ID, PGN_FAST, DEFAULT_SRC, PROP_DISP_CNT, PROP_DISPLAY, PROP_SLEEP, parseGroupId, parseHexBytes } from "./protocol";
 import {
   buildSelectPreset,
   buildSavePreset,
@@ -7,11 +7,13 @@ import {
   buildDisplaySelect,
   setGroupId,
   setFingerprint,
+  getGroupId,
   extractGroupIdFromPayload,
-  decodeCounter,
+  parsePropertyPayload,
   ensureCounterAbove,
-  resetCounters,
+  resetDiscovery,
   PgnMessage,
+  PropertyMessage,
 } from "./n2k";
 
 const pgnDefinitions = require('./pgns')
@@ -39,7 +41,9 @@ export default function (app: any) {
   let n2kDiscoveryListener: ((msg: any) => void) | null = null
   let propertyListener: ((msg: any) => void) | null = null
   let rawInputListener: ((msg: any) => void) | null = null;
-  let retryTimers: ReturnType<typeof setTimeout>[] = [];
+  let started = false;
+  // One pending retry per property: a newer command cancels the older retry.
+  const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const displayAddresses = new Set<number>();
   const syncedProperties = new Set<string>();
 
@@ -73,14 +77,32 @@ export default function (app: any) {
   // counter/fingerprint. rawInputHandler syncs from the NACK, then
   // the retry (250ms later) sends with corrected values.
   function emitWithRetry(buildFn: () => PgnMessage, property: string): void {
+    clearTimeout(retryTimers.get(property));
+    retryTimers.delete(property);
     emit(buildFn());
     if (!syncedProperties.has(property)) {
-      const timer = setTimeout(() => {
+      retryTimers.set(property, setTimeout(() => {
+        retryTimers.delete(property);
         debug("Retry %s after discovery sync", property);
         emit(buildFn());
-      }, 250);
-      retryTimers.push(timer);
+      }, 250));
     }
+  }
+
+  // Counter/fingerprint sync from any property message of our group
+  // (a display NACK or another keypad's command both carry the stored values).
+  function syncFromProperty(prop: PropertyMessage, msgSrc: number, via: string): void {
+    const groupId = getGroupId();
+    if (!groupId || !prop.groupId.equals(groupId)) return;
+    if (prop.seq === null) {
+      debug("Ignoring invalid counter bytes (%s): %s src=%d", via, prop.name, msgSrc);
+      return;
+    }
+    ensureCounterAbove(prop.name, prop.seq);
+    syncedProperties.add(prop.name);
+    debug("Counter sync (%s): %s src=%d seq=%d", via, prop.name, msgSrc, prop.seq);
+    const [t3, t4] = prop.fingerprint;
+    if (t3 !== 0 || t4 !== 0) setFingerprint([t3, t4], prop.name);
   }
 
   const plugin = {
@@ -134,10 +156,9 @@ export default function (app: any) {
       sleeping = false;
       displayCount = 0;
       activeDisplay = 0;
-      retryTimers = [];
       displayAddresses.clear();
       syncedProperties.clear();
-      resetCounters();
+      resetDiscovery();
 
       app.emitPropertyValue("canboat-custom-pgns", pgnDefinitions);
       debug("Registered custom PGN definitions");
@@ -147,15 +168,14 @@ export default function (app: any) {
         debug("Display count set from config: %d", displayCount);
       }
 
-      let fingerprintDiscovered = false;
       const manualFingerprintHex = props.fingerprint?.trim();
-      if (manualFingerprintHex && manualFingerprintHex.length === 4) {
-        const b1 = parseInt(manualFingerprintHex.slice(0, 2), 16);
-        const b2 = parseInt(manualFingerprintHex.slice(2, 4), 16);
-        if (!isNaN(b1) && !isNaN(b2)) {
-          setFingerprint([b1, b2]);
-          fingerprintDiscovered = true;
-          debug("Keypad fingerprint set from config: %s", manualFingerprintHex);
+      if (manualFingerprintHex) {
+        try {
+          const fp = parseHexBytes(manualFingerprintHex, 2, "fingerprint");
+          setFingerprint([fp[0], fp[1]]);
+          debug("Keypad fingerprint set from config: %s", fp.toString("hex"));
+        } catch (err) {
+          debug("Invalid fingerprint in config, will auto-discover: %s", err);
         }
       }
 
@@ -173,6 +193,8 @@ export default function (app: any) {
 
       // Read raw actisense input BEFORE canboatjs parsing to get full trailing
       // bytes (fingerprint + counter) that canboatjs truncates from the Payload.
+      // shortcut: only parses Actisense-style "ts,prio,pgn,src,dst,len,hex..." lines;
+      // other gateways (YDWG, iKonvert, SocketCAN) rely on propHandler's decoded Payload.
       const rawInputHandler = (msg: any) => {
         if (typeof msg !== "string") return;
         const parts = msg.split(",");
@@ -183,28 +205,8 @@ export default function (app: any) {
         if (parts[6] !== "e5" || parts[8] !== "e5") return;
         if (parseInt(parts[5]) < 40) return;
         const dataBytes = parts.slice(6).map((h: string) => parseInt(h, 16));
-        const payload = Buffer.from(dataBytes.slice(3));
-        if (payload.length < 20) return;
-        const strLen = payload[13];
-        if (payload.length < 14 + strLen) return;
-        const propName = payload.toString("ascii", 14, 14 + strLen - 1);
-        const valueOffset = 14 + strLen + 3;
-        if (valueOffset >= payload.length) return;
-        const trailingStart = valueOffset + 1;
-        if (payload.length < trailingStart + 7) return;
-        const t3 = payload[trailingStart + 3];
-        const t4 = payload[trailingStart + 4];
-        const t5 = payload[trailingStart + 5];
-        const t6 = payload[trailingStart + 6];
-        const storedSeq = decodeCounter(t5, t6);
-        ensureCounterAbove(propName, storedSeq);
-        syncedProperties.add(propName);
-        debug("Raw counter sync: %s src=%d seq=%d", propName, msgSrc, storedSeq);
-        if (!fingerprintDiscovered && (t3 !== 0 || t4 !== 0)) {
-          fingerprintDiscovered = true;
-          setFingerprint([t3, t4]);
-          debug("Fingerprint auto-discovered (raw): %s", t3.toString(16).padStart(2, "0") + t4.toString(16).padStart(2, "0"));
-        }
+        const prop = parsePropertyPayload(Buffer.from(dataBytes.slice(3)));
+        if (prop) syncFromProperty(prop, msgSrc, "raw");
       };
       app.on("canboatjs:rawoutput", rawInputHandler);
       rawInputListener = rawInputHandler;
@@ -219,7 +221,7 @@ export default function (app: any) {
         const payload = parsePayload(fields?.["Payload"]);
 
         if (!groupIdDiscovered && payload) {
-          const groupId = extractGroupIdFromPayload(payload);
+          const groupId = extractGroupIdFromPayload(payload, cmd);
           if (groupId) {
             groupIdDiscovered = true;
             setGroupId(groupId);
@@ -229,8 +231,10 @@ export default function (app: any) {
           }
         }
 
-        // Heartbeat payload[13]: 0x01 = display, 0x00 = keypad
-        if (cmd === 0xe7 && payload && payload.length >= 14 && payload[13] === 0x01) {
+        // Heartbeat payload[13]: 0x01 = display, 0x00 = keypad. Only count displays of our group.
+        const ourGroup = getGroupId();
+        if (cmd === 0xe7 && payload && payload.length >= 14 && payload[13] === 0x01 &&
+            ourGroup && extractGroupIdFromPayload(payload, cmd)?.equals(ourGroup)) {
           if (!displayAddresses.has(msg.src)) {
             displayAddresses.add(msg.src);
             debug("Display discovered at src=%d (total: %d)", msg.src, displayAddresses.size);
@@ -245,42 +249,19 @@ export default function (app: any) {
         const fields = msg.fields;
         if (fields?.["Manufacturer Code"] !== 229 && fields?.["Manufacturer Code"] !== "Garmin") return;
         if (fields?.["Command"] !== 0xe5) return;
-        const payload = parsePayload(fields?.["Payload"]);
-        if (!payload || payload.length < 20) return;
-
-        const strLen = payload[13];
-        if (payload.length < 14 + strLen) return;
-        const propName = payload.toString("ascii", 14, 14 + strLen - 1);
-
-        const valueOffset = 14 + strLen + 3;
-        if (valueOffset >= payload.length) return;
-        const value = payload[valueOffset];
-
-        // Extract stored counter and fingerprint from trailing bytes.
-        // Trailing 7 bytes: [2e T1 T2 T3(fp1) T4(fp2) T5 T6] — T3/T4 = fingerprint, T5/T6 = counter.
-        if (payload.length >= valueOffset + 1 + 7) {
-          const trailingStart = valueOffset + 1;
-          const t3 = payload[trailingStart + 3];
-          const t4 = payload[trailingStart + 4];
-          const t5 = payload[payload.length - 2];
-          const t6 = payload[payload.length - 1];
-          const storedSeq = decodeCounter(t5, t6);
-          debug("Counter discovery: %s src=%d stored=%d t5=0x%s t6=0x%s", propName, msg.src, storedSeq, t5.toString(16), t6.toString(16));
-          ensureCounterAbove(propName, storedSeq);
-          syncedProperties.add(propName);
-
-          if (!fingerprintDiscovered && (t3 !== 0 || t4 !== 0)) {
-            fingerprintDiscovered = true;
-            setFingerprint([t3, t4]);
-            debug("Fingerprint auto-discovered: %s", t3.toString(16).padStart(2, "0") + t4.toString(16).padStart(2, "0"));
-          }
-        }
+        const prop = parsePropertyPayload(parsePayload(fields?.["Payload"]));
+        const groupId = getGroupId();
+        if (!prop || !groupId || !prop.groupId.equals(groupId)) return;
+        syncFromProperty(prop, msg.src, "decoded");
+        const propName = prop.name;
+        const value = prop.value;
 
         if (propName === PROP_DISP_CNT && value > 0 && displayCount === 0) {
           displayCount = value;
           debug("Display count discovered: %d", displayCount);
         }
-        if (propName === PROP_DISPLAY) {
+        // While a retry is pending this is the NACK of the first attempt; the retry decides.
+        if (propName === PROP_DISPLAY && !retryTimers.has(PROP_DISPLAY)) {
           activeDisplay = value;
           debug("Active display updated: %d", activeDisplay);
         }
@@ -288,13 +269,15 @@ export default function (app: any) {
       app.on("N2KAnalyzerOut", propHandler);
       propertyListener = propHandler;
 
+      started = true;
       app.setPluginStatus("Started");
       debug("Plugin started, src=%d", src());
     },
 
     stop: function () {
+      started = false;
       retryTimers.forEach((t) => clearTimeout(t));
-      retryTimers = [];
+      retryTimers.clear();
       if (n2kDiscoveryListener) {
         app.removeListener("N2KAnalyzerOut", n2kDiscoveryListener);
         n2kDiscoveryListener = null;
@@ -314,6 +297,10 @@ export default function (app: any) {
 
     registerWithRouter: function (router: any) {
       router.use((_req: any, _res: any, next: any) => {
+        // Routes stay mounted after stop: never put anything on the bus then.
+        if (_req.method === "POST" && !started) {
+          return _res.status(503).json({ error: "plugin is not running" });
+        }
         if (_req.method === "POST") {
           // express.json() may not be available, parse manually if needed
           if (!_req.body && _req.headers["content-type"]?.includes("application/json")) {
@@ -334,6 +321,9 @@ export default function (app: any) {
         }
         next();
       });
+
+      const noGroup = (res: any) =>
+        res.status(503).json({ error: "GNX group ID not discovered yet: wait for bus traffic or set it in plugin config" });
 
       router.get("/state", (_req: any, res: any) => {
         const state: PluginState = {
@@ -380,9 +370,10 @@ export default function (app: any) {
         const count = effectiveDisplayCount();
         if (count > 0) {
           target = ((index % count) + count) % count;
-        } else if (index < 0) {
-          target = 0;
+        } else if (index < 0 || index > 255) {
+          return res.status(400).json({ error: "index must be 0-255" });
         }
+        if (!getGroupId()) return noGroup(res);
         emitWithRetry(() => buildDisplaySelect(target, src()), PROP_DISPLAY);
         activeDisplay = target;
         res.json({ ok: true, displayIndex: target });
@@ -393,14 +384,13 @@ export default function (app: any) {
         if (direction !== "up" && direction !== "down") {
           return res.status(400).json({ error: 'direction must be "up" or "down"' });
         }
-        let next: number;
         const count = effectiveDisplayCount();
-        if (count > 0) {
-          const delta = direction === "down" ? 1 : -1;
-          next = (((activeDisplay + delta) % count) + count) % count;
-        } else {
-          next = direction === "down" ? activeDisplay + 1 : Math.max(0, activeDisplay - 1);
+        if (count === 0) {
+          return res.status(409).json({ error: "display count unknown: set Display Count in plugin config" });
         }
+        if (!getGroupId()) return noGroup(res);
+        const delta = direction === "down" ? 1 : -1;
+        const next = (((activeDisplay + delta) % count) + count) % count;
         emitWithRetry(() => buildDisplaySelect(next, src()), PROP_DISPLAY);
         activeDisplay = next;
         res.json({ ok: true, displayIndex: next });
@@ -411,6 +401,7 @@ export default function (app: any) {
         if (action !== "sleep" && action !== "wake") {
           return res.status(400).json({ error: 'action must be "sleep" or "wake"' });
         }
+        if (!getGroupId()) return noGroup(res);
         const goToSleep = action === "sleep";
         emitWithRetry(() => buildSleepWake(goToSleep, src()), PROP_SLEEP);
         sleeping = goToSleep;

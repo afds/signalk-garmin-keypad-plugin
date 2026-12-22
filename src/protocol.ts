@@ -28,13 +28,6 @@ export const DEFAULT_SRC = 0
 export const DEFAULT_DST = 255
 export const DEFAULT_PRIO = 7
 
-// Default GNX group ID — the 4-byte binding token shared by all devices in a group.
-// Configured during Garmin group setup; persists in device NVM. Any keypad emulation
-// must use the group ID that matches the target display group.
-// Bytes 10-13 of any PGN 126720 0xe5 or 0xe7 message on the GNX bus.
-const DEFAULT_GROUP_ID_HEX = '80d99efc'
-export const DEFAULT_GROUP_ID = Buffer.from(DEFAULT_GROUP_ID_HEX, 'hex')
-
 // Property command header layout (14 bytes total):
 //   [0]     0xe5            — command byte (consumed by canboatjs PGN Match, NOT in Payload)
 //   [1-3]   08 0a 0a        — protocol version
@@ -49,12 +42,17 @@ export function buildPropertyHeader(groupId: Buffer): Buffer {
   ])
 }
 
-export function parseGroupId(hexStr: string): Buffer {
-  const cleaned = hexStr.replace(/[^0-9a-fA-F]/g, '')
-  if (cleaned.length !== 8) {
-    throw new Error(`groupId must be exactly 4 bytes (8 hex digits), got: "${hexStr}"`)
+// Accepts "80d99efc", "0x80d99efc", "80 d9 9e fc" etc.
+export function parseHexBytes(hexStr: string, bytes: number, name: string): Buffer {
+  const cleaned = hexStr.trim().replace(/^0x/i, '').replace(/[^0-9a-fA-F]/g, '')
+  if (cleaned.length !== bytes * 2) {
+    throw new Error(`${name} must be exactly ${bytes} bytes (${bytes * 2} hex digits), got: "${hexStr}"`)
   }
   return Buffer.from(cleaned, 'hex')
+}
+
+export function parseGroupId(hexStr: string): Buffer {
+  return parseHexBytes(hexStr, 4, 'groupId')
 }
 
 export const PROPERTY_SEPARATOR = Buffer.from([0x23, 0x09, 0x01])
