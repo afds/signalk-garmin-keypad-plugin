@@ -16,7 +16,10 @@
     "signalk-embeddable-webapp"
   ],
   "signalk": {
-    "displayName": "GNX Keypad"
+    "displayName": "GNX Keypad",
+    "screenshots": [
+      "./resources/demo.png"
+    ]
   },
   "repository": {
     "type": "git",
