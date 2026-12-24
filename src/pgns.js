@@ -376,7 +376,8 @@ module.exports = {
           Order: 5,
           Id: 'payload',
           Name: 'Payload',
-          BitLength: 384,
+          // Up to the fast-packet maximum (223 - 3 header bytes); shorter payloads are fine.
+          BitLength: 1760,
           BitOffset: 24,
           BitStart: 0,
           FieldType: 'BINARY',

@@ -418,3 +418,99 @@ describe('protocol state handling', () => {
     expect(post('/display/select', { index: 256 }).statusCode).to.equal(400)
   })
 })
+
+describe('backlight and color', () => {
+  let app, plugin, router
+  const post = (path, body) => {
+    const res = createMockRes()
+    router._routes.post[path](createMockReq('POST', body), res)
+    return res
+  }
+  const state = () => {
+    const res = createMockRes()
+    router._routes.get['/state']({}, res)
+    return res.body
+  }
+  const sentValue = (pgn) => {
+    const p = pgn['Payload']
+    return { name: p.toString('ascii', 14, 14 + p[13] - 1), value: p[14 + p[13] + 3] }
+  }
+
+  beforeEach(() => {
+    app = createMockApp()
+    plugin = pluginFactory(app)
+    router = createMockRouter()
+    plugin.registerWithRouter(router)
+  })
+  afterEach(() => plugin.stop())
+
+  it('reports unknown backlight, brightness and color until seen', () => {
+    plugin.start({ groupId: '80d99efc' })
+    expect(state()).to.include({ backlight: null, brightness: null, color: null })
+  })
+
+  it('tracks backlight, brightness and color from display broadcasts', () => {
+    plugin.start({ groupId: '80d99efc' })
+    app.emit('N2KAnalyzerOut', propMsg('gnx_intensity_state_id', 1, 10))
+    app.emit('N2KAnalyzerOut', propMsg('gnx_intensity_id', 70, 10))
+    app.emit('N2KAnalyzerOut', propMsg('gnx_color_id', 3, 10))
+    expect(state()).to.include({ backlight: 1, brightness: 70, color: 3 })
+  })
+
+  it('sets backlight level, brightness and color', () => {
+    plugin.start({ groupId: '80d99efc' })
+    expect(post('/backlight', { level: 2 }).body).to.deep.equal({ ok: true, level: 2 })
+    expect(post('/brightness', { percent: 40 }).body).to.deep.equal({ ok: true, percent: 40 })
+    expect(post('/color', { color: 5 }).body).to.deep.equal({ ok: true, color: 5 })
+    expect(app.emitted.map(sentValue)).to.deep.equal([
+      { name: 'gnx_intensity_state_id', value: 2 },
+      { name: 'gnx_intensity_id', value: 40 },
+      { name: 'gnx_color_id', value: 5 }
+    ])
+    expect(state()).to.include({ backlight: 2, brightness: 40, color: 5 })
+  })
+
+  it('cycles backlight 100% -> 50% -> off -> 100% like the keypad button', () => {
+    plugin.start({ groupId: '80d99efc' })
+    app.emit('N2KAnalyzerOut', propMsg('gnx_intensity_state_id', 1, 10))
+    expect(post('/backlight/cycle', {}).body).to.deep.equal({ ok: true, level: 2 })
+    expect(post('/backlight/cycle', {}).body).to.deep.equal({ ok: true, level: 0 })
+    expect(post('/backlight/cycle', {}).body).to.deep.equal({ ok: true, level: 1 })
+  })
+
+  it('cycles from 100% when the backlight level is unknown', () => {
+    plugin.start({ groupId: '80d99efc' })
+    expect(post('/backlight/cycle', {}).body).to.deep.equal({ ok: true, level: 1 })
+  })
+
+  it('validates input', () => {
+    plugin.start({ groupId: '80d99efc' })
+    for (const level of [3, -1, 1.5, '1', undefined]) expect(post('/backlight', { level }).statusCode).to.equal(400)
+    for (const percent of [0, 5, 55, 110, '50', undefined]) expect(post('/brightness', { percent }).statusCode).to.equal(400)
+    for (const color of [7, -1, 2.5, 'red', undefined]) expect(post('/color', { color }).statusCode).to.equal(400)
+    expect(app.emitted).to.have.length(0)
+  })
+
+  it('refuses commands until a group ID is known', () => {
+    plugin.start({})
+    expect(post('/backlight', { level: 1 }).statusCode).to.equal(503)
+    expect(post('/backlight/cycle', {}).statusCode).to.equal(503)
+    expect(post('/brightness', { percent: 50 }).statusCode).to.equal(503)
+    expect(post('/color', { color: 1 }).statusCode).to.equal(503)
+    expect(app.emitted).to.have.length(0)
+  })
+
+  it('syncs a counter written by a display (non-0xe nibble) before sending', () => {
+    plugin.start({ groupId: '80d99efc' })
+    // gnx_intensity_id last set from a display menu: 2f 07 trailer, fp 8afb, counter 3182, nibble 6
+    const name = 'gnx_intensity_id'
+    const payload = Buffer.concat([
+      Buffer.from('080a0a0501030d80d99efc081f', 'hex'),
+      Buffer.from([name.length + 1]), Buffer.from(name + '\0', 'ascii'),
+      Buffer.from('230901642f07c5b08afbe68d03', 'hex')
+    ])
+    app.emit('N2KAnalyzerOut', { pgn: 126720, src: 8, fields: { manufacturerCode: 229, command: 0xe5, payload } })
+    post('/brightness', { percent: 90 })
+    expect(trailer(app.emitted[0])).to.deep.equal({ fp: [0x8a, 0xfb], seq: 3183 })
+  })
+})

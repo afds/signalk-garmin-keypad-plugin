@@ -6,6 +6,11 @@ import {
   pageNavigate,
   cycleDisplay,
   power,
+  cycleBacklight,
+  setBrightness,
+  setColor,
+  COLORS,
+  BACKLIGHT_LABELS,
   KeypadState
 } from './api'
 import './Keypad.css'
@@ -154,6 +159,38 @@ export function Keypad() {
     }
   }
 
+  const handleBacklightCycle = async () => {
+    try {
+      const result = await cycleBacklight()
+      setState(prev => prev ? { ...prev, backlight: result.level } : prev)
+      showFeedback(`Backlight ${BACKLIGHT_LABELS[result.level]}`)
+    } catch (err) {
+      handleError(err)
+    }
+  }
+
+  const handleBrightness = async (delta: number) => {
+    const current = state?.brightness ?? 100
+    const percent = Math.min(100, Math.max(10, current + delta))
+    try {
+      const result = await setBrightness(percent)
+      setState(prev => prev ? { ...prev, brightness: result.percent } : prev)
+      showFeedback(`Brightness ${result.percent}%`)
+    } catch (err) {
+      handleError(err)
+    }
+  }
+
+  const handleColor = async (color: number) => {
+    try {
+      const result = await setColor(color)
+      setState(prev => prev ? { ...prev, color: result.color } : prev)
+      showFeedback(COLORS[result.color].name)
+    } catch (err) {
+      handleError(err)
+    }
+  }
+
   const handlePowerToggle = () => {
     handlePower(state?.sleeping ? 'wake' : 'sleep')
   }
@@ -172,9 +209,23 @@ export function Keypad() {
           {error && <span className="error">{error}</span>}
         </div>
 
-        {/* Power button */}
+        {/* Backlight and power buttons */}
         <div className="power-row">
-          <button className="keypad-btn power-btn" onClick={handlePowerToggle}>
+          <button
+            className="keypad-btn power-btn backlight-btn"
+            onClick={handleBacklightCycle}
+            aria-label="Backlight (100% / 50% / off)"
+            title={state.backlight === null ? 'Backlight' : `Backlight ${BACKLIGHT_LABELS[state.backlight]}`}
+          >
+            <svg viewBox="0 0 24 24" width="22" height="22">
+              <circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" strokeWidth="2" />
+              {[0, 45, 90, 135, 180, 225, 270, 315].map(a => (
+                <line key={a} x1="12" y1="2.5" x2="12" y2="5" stroke="currentColor" strokeWidth="2"
+                  strokeLinecap="round" transform={`rotate(${a} 12 12)`} />
+              ))}
+            </svg>
+          </button>
+          <button className="keypad-btn power-btn" onClick={handlePowerToggle} aria-label="Power">
             <svg viewBox="0 0 24 24" width="20" height="20">
               <line x1="12" y1="3" x2="12" y2="12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
               <path
@@ -245,6 +296,40 @@ export function Keypad() {
               <path d="M12 16l6-6H6z" fill="currentColor" />
             </svg>
           </button>
+        </div>
+
+        {/* Display settings: brightness and color mode */}
+        <div className="settings">
+          <div className="control-row brightness-row">
+            <button className="keypad-btn arrow-btn" onClick={() => handleBrightness(-10)} aria-label="Brightness down">
+              <svg viewBox="0 0 24 24" width="22" height="22">
+                <line x1="6" y1="12" x2="18" y2="12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              </svg>
+            </button>
+            <div className="row-icon brightness-value" aria-live="polite">
+              {state.brightness === null ? '—' : `${state.brightness}%`}
+            </div>
+            <button className="keypad-btn arrow-btn" onClick={() => handleBrightness(10)} aria-label="Brightness up">
+              <svg viewBox="0 0 24 24" width="22" height="22">
+                <line x1="6" y1="12" x2="18" y2="12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                <line x1="12" y1="6" x2="12" y2="18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+          <div className="color-row" role="radiogroup" aria-label="Display color">
+            {COLORS.map((c, i) => (
+              <button
+                key={c.name}
+                className={`color-swatch ${state.color === i ? 'active' : ''}`}
+                style={{ background: c.css }}
+                onClick={() => handleColor(i)}
+                role="radio"
+                aria-checked={state.color === i}
+                aria-label={c.name}
+                title={c.name}
+              />
+            ))}
+          </div>
         </div>
 
       </div>

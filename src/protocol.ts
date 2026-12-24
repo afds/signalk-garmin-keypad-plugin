@@ -18,6 +18,14 @@ export const UNK2 = 0x02
 export const PROP_SLEEP = 'gnx_sleep_mode_id'
 export const PROP_DISPLAY = 'gnx_selected_disp'
 export const PROP_DISP_CNT = 'gnx_disp_cnt'
+// Keypad backlight button: 0 = 100%, 1 = 50%, 2 = off (the button cycles 0 -> 1 -> 2 -> 0)
+export const PROP_BACKLIGHT = 'gnx_intensity_state_id'
+export const BACKLIGHT_LEVELS = 3
+// Display menu brightness: percent in 10% steps, 10-100
+export const PROP_BRIGHTNESS = 'gnx_intensity_id'
+// Display color mode: see COLORS. 7 = custom RGB (gnx_custon_color_id), not supported.
+export const PROP_COLOR = 'gnx_color_id'
+export const COLORS = ['white', 'red', 'green', 'blue', 'orange', 'amber', 'magenta'] as const
 
 // Sleep/wake values
 export const SLEEP = 0
