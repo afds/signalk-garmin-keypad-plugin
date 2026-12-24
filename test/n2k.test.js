@@ -7,7 +7,9 @@ const {
   buildDisplaySelect,
   resetCounters,
   setGroupId,
-  decodeCounter
+  decodeCounter,
+  ensureCounterAbove,
+  parsePropertyPayload
 } = require('../dist/n2k')
 
 setGroupId(Buffer.from('80d99efc', 'hex'))
@@ -192,5 +194,68 @@ describe('decodeCounter', () => {
     expect(decodeCounter(0x00, 0)).to.equal(null)
     expect(decodeCounter(0x8f, 0)).to.equal(null)
     expect(decodeCounter(0x8e, 0x80)).to.equal(null)
+  })
+  it('decodes 3-byte counters above 1023', () => {
+    expect(decodeCounter(0x8e, 0x80, 0x01)).to.equal(1024)
+    // gnx_selected_disp NACK captured from live displays: ... 2f 07 e4 b1 f9 a9 fe 81 01
+    expect(decodeCounter(0xfe, 0x81, 0x01)).to.equal(1039)
+    expect(decodeCounter(0xfe, 0x81, 0x81)).to.equal(null)
+  })
+})
+
+describe('extended (0x2f) trailer for counters above 1023', () => {
+  beforeEach(() => resetCounters())
+
+  it('keeps the 7-byte 0x2e trailer up to counter 1023', () => {
+    ensureCounterAbove('gnx_selected_disp', 1022)
+    const p = buildDisplaySelect(1)['Payload']
+    expect(p[p.length - 7]).to.equal(0x2e)
+    expect([p[p.length - 2], p[p.length - 1]]).to.deep.equal([0xfe, 0x7f])
+  })
+
+  it('switches to the 9-byte 2f 07 trailer with a 3-byte counter from 1024', () => {
+    ensureCounterAbove('gnx_selected_disp', 1039)
+    const p = buildDisplaySelect(1)['Payload']
+    const t = p.slice(-9)
+    expect(t[0]).to.equal(0x2f)
+    expect(t[1]).to.equal(0x07)
+    expect(t[2] & 0x80).to.equal(0x80)
+    expect([...t.slice(6)]).to.deep.equal([0x8e, 0x82, 0x01]) // 1040
+    expect(p[p.length - 10]).to.equal(1) // value byte right before the trailer
+  })
+
+  it('parses the extended trailer of a live display NACK', () => {
+    const payload = Buffer.concat([
+      Buffer.from('080a0a0501030d80d99efc081f12', 'hex'),
+      Buffer.from('gnx_selected_disp\0', 'ascii'),
+      Buffer.from('230901022f07e4b1f9a9fe8101', 'hex')
+    ])
+    const prop = parsePropertyPayload(payload)
+    expect(prop.name).to.equal('gnx_selected_disp')
+    expect(prop.value).to.equal(2)
+    expect(prop.fingerprint).to.deep.equal([0xf9, 0xa9])
+    expect(prop.seq).to.equal(1039)
+  })
+
+  it('round-trips its own extended trailer through the parser', () => {
+    ensureCounterAbove('gnx_selected_disp', 5000)
+    const prop = parsePropertyPayload(buildDisplaySelect(2)['Payload'])
+    expect(prop.value).to.equal(2)
+    expect(prop.seq).to.equal(5001)
+  })
+})
+
+describe('custom PGN definitions with canboatjs', () => {
+  const { FromPgn, addCustomPgns } = require('@canboat/canboatjs')
+  addCustomPgns(require('../dist/pgns'))
+  const parser = new FromPgn()
+
+  it('decodes the full payload of a property command shorter than the declared field', () => {
+    // gnx_selected_disp NACK captured from the live displays (48 bytes, 2f 07 trailer)
+    const line = '2026-12-24T00:00:00.000Z,7,126720,8,255,48,e5,98,e5,08,0a,0a,05,01,03,0d,80,d9,9e,fc,08,1f,12,' +
+      '67,6e,78,5f,73,65,6c,65,63,74,65,64,5f,64,69,73,70,00,23,09,01,02,2f,07,e4,b1,f9,a9,fe,81,01'
+    const fields = parser.parseString(line).fields
+    const payload = Buffer.from(fields.payload.split(' ').map(h => parseInt(h, 16)))
+    expect(parsePropertyPayload(payload)).to.include({ name: 'gnx_selected_disp', value: 2, seq: 1039 })
   })
 })

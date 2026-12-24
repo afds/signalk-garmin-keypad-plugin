@@ -106,29 +106,39 @@ For 17-char names (`gnx_sleep_mode_id`, `gnx_selected_disp`): 46 bytes.
 The real keypad also sends `gnx_intensity_state_id` (backlight intensity cycling) —
 this plugin does not implement it.
 
-#### Trailing signature (7 bytes)
+#### Trailing signature (7 or 9 bytes)
 
-All keypad property commands end with 7 bytes starting with marker `0x2e`:
+All property commands end with a trailer that starts with marker `0x2e` (7 bytes) or,
+once the counter passes 1023, `0x2f 0x07` (9 bytes):
 
-| Offset | Field | Encoding |
-|--------|-------|----------|
-| T0 | Marker | Always 0x2e |
-| T1 | Random nonce | 0x80 \| (random 0–127). **Bit 7 must be set** — displays reject values < 0x80. |
-| T2 | State flag | 0xb0 or 0xb1 — only bit 0 changes. Alternates between presses. |
-| T3 | Fingerprint byte 1 | Keypad fingerprint high byte |
-| T4 | Fingerprint byte 2 | Keypad fingerprint low byte |
-| T5 | Counter low | 0x8e + (C & 7) * 0x10 |
-| T6 | Counter high | C >> 3 |
+```
+2e    T1 T2 FP FP C0 C1        counter C <= 1023
+2f 07 T1 T2 FP FP C0 C1 C2     counter C >= 1024
+```
 
-**Sequence counter** — encoded as a 10-bit value maintained independently per property
-name. Displays reject commands unless the counter is strictly greater than the last
-accepted value. Counters persist in display NVM across reboots.
+| Field | Encoding |
+|-------|----------|
+| T1 | Random nonce: 0x80 \| (random 0–127). **Bit 7 must be set**, displays reject values < 0x80. |
+| T2 | State flag: 0xb0 or 0xb1, only bit 0 changes. Alternates between presses. |
+| FP FP | Keypad fingerprint (2 bytes) |
+| C0.. | Sequence counter as a varint |
 
-Encoding: `T5 = 0x8e + (C & 7) * 0x10`, `T6 = C >> 3`
-Decoding: `C = (T6 << 3) | ((T5 - 0x8e) >> 4)`
+**Sequence counter**: maintained independently per property name. Displays reject
+commands unless the counter is strictly greater than the last accepted value. Counters
+persist in display NVM across reboots.
 
-T5's low nibble is always `0xe` (from the `0x8e` base); the high nibble cycles
-`8 → 9 → a → b → c → d → e → f → (carry) → 8 …`. When it wraps, T6 increments by 1.
+The counter bytes are a little-endian varint (7 bits per byte, bit 7 set on every byte
+but the last) of `V = (C << 4) | 0x0e`:
+
+- C <= 1023: 2 bytes, `C0 = 0x8e + (C & 7) * 0x10`, `C1 = C >> 3` (0x00–0x7f), marker `0x2e`
+- C >= 1024: 3 bytes, marker `2f 07` (seen from the real keypad and the displays)
+
+Decoding: `V = (C0 & 0x7f) | (C1 & 0x7f) << 7 | C2 << 14`, `C = V >> 4`.
+
+A 2-byte counter with C1 >= 0x80 is invalid and displays silently drop it. A property
+whose counter has passed 1023 can only be changed with the `2f 07` form: earlier plugin
+versions capped the counter at 1023 and could not read 3-byte counters, so they stopped
+working on a property once its counter passed 1023 (observed on `gnx_selected_disp` at 1039).
 
 **Fingerprint** — 2-byte identifier. Displays persist the fingerprint of the last
 keypad that successfully modified each property and reject commands from a different
@@ -201,7 +211,7 @@ configuration. All discovery is optional — values can be set manually in plugi
 | Group ID | Any PGN 126720 (0xe5 or 0xe7) with a valid GNX header (08 0a 0a … 08 1f / 08 11) | Extract bytes 10–13 from first valid message; property commands are not sent until known |
 | Display count | `gnx_disp_cnt` property value in 0xe5 responses | Read value byte from property response payload |
 | Keypad fingerprint | Trailing bytes T3–T4 of 0xe5 messages | Tracked per property, refreshed from every 0xe5 of our group. First command is sent with zeroed fingerprint; display NACKs with stored fingerprint; retry with corrected value |
-| Per-property counter | Trailing bytes T5–T6 of 0xe5 responses | Display rejects stale counters; counter from rejection is decoded and used for retry |
+| Per-property counter | Trailer counter bytes of 0xe5 responses | Display rejects stale counters; counter from rejection is decoded and used for retry |
 | Display addresses | 0xe7 heartbeat with direction 0x01 | Source address of heartbeat sender is recorded |
 
 The plugin uses a lazy retry pattern: the first property command for each property is
