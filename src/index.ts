@@ -1,10 +1,18 @@
-import { PLUGIN_ID, PGN_FAST, DEFAULT_SRC, PROP_DISP_CNT, PROP_DISPLAY, PROP_SLEEP, parseGroupId, parseHexBytes } from "./protocol";
+import {
+  PLUGIN_ID, PGN_FAST, DEFAULT_SRC, SEND_GAP_MS, PROP_DISP_CNT, PROP_DISPLAY, PROP_SLEEP,
+  PROP_BACKLIGHT, PROP_BRIGHTNESS, PROP_COLOR, BACKLIGHT_LEVELS, BACKLIGHT_DIM, COLORS,
+  parseGroupId, parseHexBytes,
+} from "./protocol";
 import {
   buildSelectPreset,
   buildSavePreset,
   buildPageNav,
   buildSleepWake,
   buildDisplaySelect,
+  buildBacklight,
+  buildBrightness,
+  buildColor,
+  isValidBrightness,
   setGroupId,
   setFingerprint,
   getGroupId,
@@ -29,7 +37,13 @@ interface PluginState {
   sleeping: boolean;
   displayCount: number;
   activeDisplay: number;
+  backlight: number | null;   // 0 = full, 1 = dim (to brightness), 2 = off; null until seen on the bus
+  brightness: number | null;  // percent; null until seen on the bus
+  color: number | null;       // index into COLORS; null until seen on the bus
 }
+
+// Properties whose last value is reported by /state, learned from display broadcasts.
+const TRACKED_PROPERTIES = [PROP_BACKLIGHT, PROP_BRIGHTNESS, PROP_COLOR];
 
 // canboat emits field Ids (camelCase) by default; fall back to field Names for
 // older parser configurations (useCamelCompat exposes both).
@@ -56,6 +70,10 @@ export default function (app: any) {
   const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const displayAddresses = new Set<number>();
   const syncedProperties = new Set<string>();
+  const propertyValues = new Map<string, number>();
+  // Outgoing messages, sent SEND_GAP_MS apart (see SEND_GAP_MS).
+  const sendQueue: PgnMessage[] = [];
+  let sendTimer: ReturnType<typeof setTimeout> | null = null;
 
   function src(): number {
     return options.sourceAddress ?? DEFAULT_SRC;
@@ -78,8 +96,19 @@ export default function (app: any) {
   }
 
   function emit(pgn: PgnMessage): void {
+    sendQueue.push(pgn);
+    if (!sendTimer) sendNext();
+  }
+
+  function sendNext(): void {
+    const pgn = sendQueue.shift();
+    if (!pgn) {
+      sendTimer = null;
+      return;
+    }
     debug("Sending PGN %d: %j", pgn.pgn, pgn);
     app.emit("nmea2000JsonOut", pgn);
+    sendTimer = setTimeout(sendNext, SEND_GAP_MS);
   }
 
   // Send a property command with lazy discovery retry.
@@ -168,6 +197,7 @@ export default function (app: any) {
       activeDisplay = 0;
       displayAddresses.clear();
       syncedProperties.clear();
+      propertyValues.clear();
       resetDiscovery();
 
       app.emitPropertyValue("canboat-custom-pgns", pgnDefinitions);
@@ -273,6 +303,10 @@ export default function (app: any) {
           activeDisplay = value;
           debug("Active display updated: %d", activeDisplay);
         }
+        if (TRACKED_PROPERTIES.includes(propName) && !retryTimers.has(propName)) {
+          propertyValues.set(propName, value);
+          debug("%s updated: %d", propName, value);
+        }
       };
       app.on("N2KAnalyzerOut", propHandler);
       propertyListener = propHandler;
@@ -286,6 +320,9 @@ export default function (app: any) {
       started = false;
       retryTimers.forEach((t) => clearTimeout(t));
       retryTimers.clear();
+      if (sendTimer) clearTimeout(sendTimer);
+      sendTimer = null;
+      sendQueue.length = 0;
       if (n2kDiscoveryListener) {
         app.removeListener("N2KAnalyzerOut", n2kDiscoveryListener);
         n2kDiscoveryListener = null;
@@ -338,6 +375,9 @@ export default function (app: any) {
           sleeping,
           displayCount: effectiveDisplayCount(),
           activeDisplay,
+          backlight: propertyValues.get(PROP_BACKLIGHT) ?? null,
+          brightness: propertyValues.get(PROP_BRIGHTNESS) ?? null,
+          color: propertyValues.get(PROP_COLOR) ?? null,
         };
         res.json(state);
       });
@@ -402,6 +442,56 @@ export default function (app: any) {
         emitWithRetry(() => buildDisplaySelect(next, src()), PROP_DISPLAY);
         activeDisplay = next;
         res.json({ ok: true, displayIndex: next });
+      });
+
+      const setBacklight = (level: number, res: any) => {
+        emitWithRetry(() => buildBacklight(level, src()), PROP_BACKLIGHT);
+        propertyValues.set(PROP_BACKLIGHT, level);
+        res.json({ ok: true, level });
+      };
+
+      router.post("/backlight", (req: any, res: any) => {
+        const level = req.body?.level;
+        if (typeof level !== "number" || !Number.isInteger(level) || level < 0 || level >= BACKLIGHT_LEVELS) {
+          return res.status(400).json({ error: `level must be an integer 0-${BACKLIGHT_LEVELS - 1} (0 = full, 1 = dim, 2 = off)` });
+        }
+        if (!getGroupId()) return noGroup(res);
+        setBacklight(level, res);
+      });
+
+      // Same as the keypad's backlight button: full -> dim -> off -> full.
+      router.post("/backlight/cycle", (_req: any, res: any) => {
+        if (!getGroupId()) return noGroup(res);
+        const current = propertyValues.get(PROP_BACKLIGHT) ?? 0;
+        setBacklight((current + 1) % BACKLIGHT_LEVELS, res);
+      });
+
+      router.post("/brightness", (req: any, res: any) => {
+        const percent = req.body?.percent;
+        if (!isValidBrightness(percent)) {
+          return res.status(400).json({ error: "percent must be 10-100 in steps of 10" });
+        }
+        if (!getGroupId()) return noGroup(res);
+        emitWithRetry(() => buildBrightness(percent, src()), PROP_BRIGHTNESS);
+        propertyValues.set(PROP_BRIGHTNESS, percent);
+        // Like the keypad: a brightness change also selects the dim level, so the
+        // backlight button then cycles dim -> off -> full -> dim at this brightness.
+        if (propertyValues.get(PROP_BACKLIGHT) !== BACKLIGHT_DIM) {
+          emitWithRetry(() => buildBacklight(BACKLIGHT_DIM, src()), PROP_BACKLIGHT);
+          propertyValues.set(PROP_BACKLIGHT, BACKLIGHT_DIM);
+        }
+        res.json({ ok: true, percent });
+      });
+
+      router.post("/color", (req: any, res: any) => {
+        const color = req.body?.color;
+        if (typeof color !== "number" || !Number.isInteger(color) || color < 0 || color >= COLORS.length) {
+          return res.status(400).json({ error: `color must be an integer 0-${COLORS.length - 1} (${COLORS.join(", ")})` });
+        }
+        if (!getGroupId()) return noGroup(res);
+        emitWithRetry(() => buildColor(color, src()), PROP_COLOR);
+        propertyValues.set(PROP_COLOR, color);
+        res.json({ ok: true, color });
       });
 
       router.post("/power", (req: any, res: any) => {

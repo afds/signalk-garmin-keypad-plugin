@@ -91,7 +91,7 @@
 .power-row {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   padding: 0 25px;
   margin-bottom: 32px;
 }
@@ -169,4 +169,48 @@
   color: #666;
 }
 
+/* Display settings: brightness and color mode */
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid #2a2a2a;
+}
 
+.brightness-value {
+  color: #d0d0d0;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.color-row {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.color-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid #1a1a1a;
+  box-shadow: 0 0 0 1px #3a3a3a;
+  padding: 0;
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, transform 0.15s ease;
+  touch-action: manipulation;
+}
+
+.color-swatch:hover {
+  box-shadow: 0 0 0 1px #888;
+}
+
+.color-swatch:active {
+  transform: scale(0.92);
+}
+
+.color-swatch.active {
+  box-shadow: 0 0 0 2px #d0d0d0;
+}

@@ -102,9 +102,28 @@ For 17-char names (`gnx_sleep_mode_id`, `gnx_selected_disp`): 46 bytes.
 | `gnx_sleep_mode_id` | 0 = sleep, 1 = wake | Display power control |
 | `gnx_selected_disp` | 0-based display index | Active display selection |
 | `gnx_disp_cnt` | integer (e.g. 3 for 3 displays) | Display count (broadcast by displays, not set by keypad) |
+| `gnx_intensity_state_id` | 0 = full, 1 = dim, 2 = off | Keypad backlight button; each short press cycles 0 → 1 → 2 → 0. Dim is the `gnx_intensity_id` percent |
+| `gnx_intensity_id` | percent, 10–100 in steps of 10 | Backlight brightness: applied at once whatever the level, and the level used by dim |
+| `gnx_color_id` | see below | Display color mode |
+| `gnx_custon_color_id` | multi-byte RGB (spelled this way by the firmware) | Custom color for `gnx_color_id` = 7. Not decoded, not supported by this plugin |
 
-The real keypad also sends `gnx_intensity_state_id` (backlight intensity cycling) —
-this plugin does not implement it.
+`gnx_color_id` values (confirmed on hardware): 0 = white, 1 = red, 2 = green, 3 = blue,
+4 = orange, 5 = amber, 6 = magenta, 7 = custom.
+
+Backlight behavior (verified on hardware): level 0 is full brightness whatever
+`gnx_intensity_id` says, level 2 is off, and level 1 uses the `gnx_intensity_id` percent,
+so with brightness at 100% level 1 looks the same as full. Setting `gnx_intensity_id`
+changes the backlight at once even at level 0, without changing the level. The real
+keypad sends `gnx_intensity_id` then `gnx_intensity_state_id` = 1 when adjusting
+brightness; the plugin does the same.
+
+A display's brightness menu shows the effective level: 100% at level 0, the
+`gnx_intensity_id` percent at level 1. Changing brightness from a display menu sends
+`gnx_intensity_id` and `gnx_intensity_state_id` = 1 under that display's fingerprint,
+one `gnx_intensity_id` per 10% step.
+
+A color change (from a display menu or a keypad) makes every display rebroadcast
+`gnx_intensity_id` with its own fingerprint and writer nibble, until they agree on one.
 
 #### Trailing signature (7 or 9 bytes)
 
@@ -135,14 +154,21 @@ but the last) of `V = (C << 4) | 0x0e`:
 
 Decoding: `V = (C0 & 0x7f) | (C1 & 0x7f) << 7 | C2 << 14`, `C = V >> 4`.
 
+The low nibble of `V` is not part of the counter: it identifies the writer. Keypads
+always send `0xe`; displays changing a setting from their own menu write other values
+(`0x0`, `0x2`, `0x6` seen). A keypad command with counter `C + 1` and nibble `0xe` is
+accepted whatever nibble the stored counter `C` has.
+
 A 2-byte counter with C1 >= 0x80 is invalid and displays silently drop it. A property
 whose counter has passed 1023 can only be changed with the `2f 07` form: earlier plugin
 versions capped the counter at 1023 and could not read 3-byte counters, so they stopped
 working on a property once its counter passed 1023 (observed on `gnx_selected_disp` at 1039).
 
-**Fingerprint** — 2-byte identifier. Displays persist the fingerprint of the last
-keypad that successfully modified each property and reject commands from a different
-fingerprint. Discovered from bus traffic (see [Auto-Discovery](#auto-discovery)).
+**Fingerprint** — 2-byte device identifier. Displays persist the fingerprint of the
+last device that modified each property. They accept commands carrying the fingerprint
+of any device of the group (a keypad's, or a display's), not only the stored one, and
+reject `00 00` (verified on hardware). Discovered from bus traffic (see
+[Auto-Discovery](#auto-discovery)).
 
 ### 0xe7 — Heartbeat
 
@@ -181,8 +207,8 @@ All keypad commands must use the group ID that matches the target display group.
 
 ## Display Acceptance / Rejection (NACK/ACK)
 
-When a display **rejects** a property command (wrong T1, counter too low, or fingerprint
-mismatch), it broadcasts its **current stored state** as a PGN 126720 cmd 0xe5 message
+When a display **rejects** a property command (wrong T1, counter too low, or unknown
+fingerprint), it broadcasts its **current stored state** as a PGN 126720 cmd 0xe5 message
 (dst=255). The broadcast contains the stored value, counter, and fingerprint from the
 last accepted command. All displays in the group echo the same stored state.
 
@@ -210,7 +236,7 @@ configuration. All discovery is optional — values can be set manually in plugi
 |-----------|--------|-----------|
 | Group ID | Any PGN 126720 (0xe5 or 0xe7) with a valid GNX header (08 0a 0a … 08 1f / 08 11) | Extract bytes 10–13 from first valid message; property commands are not sent until known |
 | Display count | `gnx_disp_cnt` property value in 0xe5 responses | Read value byte from property response payload |
-| Keypad fingerprint | Trailing bytes T3–T4 of 0xe5 messages | Tracked per property, refreshed from every 0xe5 of our group. First command is sent with zeroed fingerprint; display NACKs with stored fingerprint; retry with corrected value |
+| Keypad fingerprint | Trailer FP bytes of 0xe5 messages | Tracked per property, refreshed from every 0xe5 of our group. A property not seen yet uses a fingerprint learned from another property; with none learned the first command goes out with `00 00`, the display NACKs with its stored fingerprint, and the retry uses it |
 | Per-property counter | Trailer counter bytes of 0xe5 responses | Display rejects stale counters; counter from rejection is decoded and used for retry |
 | Display addresses | 0xe7 heartbeat with direction 0x01 | Source address of heartbeat sender is recorded |
 

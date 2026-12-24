@@ -9,7 +9,12 @@ const {
   setGroupId,
   decodeCounter,
   ensureCounterAbove,
-  parsePropertyPayload
+  parsePropertyPayload,
+  setFingerprint,
+  resetDiscovery,
+  buildBacklight,
+  buildBrightness,
+  buildColor
 } = require('../dist/n2k')
 
 setGroupId(Buffer.from('80d99efc', 'hex'))
@@ -190,10 +195,14 @@ describe('decodeCounter', () => {
     expect(decodeCounter(0x8e, 0)).to.equal(0)
     expect(decodeCounter(0xfe, 0x7f)).to.equal(1023)
   })
-  it('returns null for invalid bytes', () => {
+  it('returns null for invalid continuation bits', () => {
     expect(decodeCounter(0x00, 0)).to.equal(null)
-    expect(decodeCounter(0x8f, 0)).to.equal(null)
     expect(decodeCounter(0x8e, 0x80)).to.equal(null)
+  })
+  it('ignores the low nibble, which identifies the writer (displays write 0, 2, 6)', () => {
+    // gnx_intensity_id last set from a display menu: counter 3182, nibble 6
+    expect(decodeCounter(0xe6, 0x8d, 0x03)).to.equal(3182)
+    expect(decodeCounter(0x8f, 0)).to.equal(0)
   })
   it('decodes 3-byte counters above 1023', () => {
     expect(decodeCounter(0x8e, 0x80, 0x01)).to.equal(1024)
@@ -257,5 +266,69 @@ describe('custom PGN definitions with canboatjs', () => {
     const fields = parser.parseString(line).fields
     const payload = Buffer.from(fields.payload.split(' ').map(h => parseInt(h, 16)))
     expect(parsePropertyPayload(payload)).to.include({ name: 'gnx_selected_disp', value: 2, seq: 1039 })
+  })
+})
+
+describe('backlight and color builders', () => {
+  const lastProp = (pgn) => parsePropertyPayload(pgn['Payload'])
+  beforeEach(() => resetCounters())
+
+  it('buildBacklight sets gnx_intensity_state_id to level 0-2', () => {
+    expect(lastProp(buildBacklight(2))).to.include({ name: 'gnx_intensity_state_id', value: 2 })
+    expect(() => buildBacklight(3)).to.throw()
+    expect(() => buildBacklight(-1)).to.throw()
+    expect(() => buildBacklight(1.5)).to.throw()
+  })
+
+  it('buildBrightness sets gnx_intensity_id in 10% steps from 10 to 100', () => {
+    expect(lastProp(buildBrightness(70))).to.include({ name: 'gnx_intensity_id', value: 70 })
+    expect(lastProp(buildBrightness(10)).value).to.equal(10)
+    expect(lastProp(buildBrightness(100)).value).to.equal(100)
+    for (const bad of [0, 5, 55, 110, -10, 50.5]) expect(() => buildBrightness(bad)).to.throw()
+  })
+
+  it('buildColor sets gnx_color_id to 0-6', () => {
+    expect(lastProp(buildColor(6))).to.include({ name: 'gnx_color_id', value: 6 })
+    expect(() => buildColor(7)).to.throw()
+    expect(() => buildColor(-1)).to.throw()
+  })
+})
+
+describe('fingerprint fallback', () => {
+  const fpOf = (pgn) => parsePropertyPayload(pgn['Payload']).fingerprint
+  beforeEach(() => {
+    resetDiscovery()
+    setGroupId(Buffer.from('80d99efc', 'hex'))
+  })
+  after(() => setGroupId(Buffer.from('80d99efc', 'hex')))
+
+  it('uses a fingerprint learned on another property instead of 00 00 (displays reject 00 00)', () => {
+    setFingerprint([0x8a, 0xfb], 'gnx_intensity_id')
+    expect(fpOf(buildColor(1))).to.deep.equal([0x8a, 0xfb])
+  })
+
+  it('prefers the per-property fingerprint', () => {
+    setFingerprint([0x8a, 0xfb], 'gnx_intensity_id')
+    setFingerprint([0xa4, 0x86], 'gnx_color_id')
+    expect(fpOf(buildColor(1))).to.deep.equal([0xa4, 0x86])
+  })
+})
+
+describe('long property names through canboatjs', () => {
+  const { toPgn, FromPgn, addCustomPgns } = require('@canboat/canboatjs')
+  addCustomPgns(require('../dist/pgns'))
+
+  it('encodes and decodes gnx_intensity_state_id (53-byte frame) without truncation', () => {
+    resetCounters()
+    ensureCounterAbove('gnx_intensity_state_id', 1115)
+    const msg = buildBacklight(1)
+    const wire = Buffer.from(toPgn(msg))
+    expect(wire.length).to.equal(3 + msg['Payload'].length)
+    expect(wire.slice(3).equals(msg['Payload'])).to.equal(true)
+    const line = '2026-12-24T00:00:00.000Z,7,126720,8,255,' + wire.length + ',' +
+      [...wire].map(b => b.toString(16).padStart(2, '0')).join(',')
+    const fields = new FromPgn().parseString(line).fields
+    const payload = Buffer.from(fields.payload.split(' ').map(h => parseInt(h, 16)))
+    expect(parsePropertyPayload(payload)).to.include({ name: 'gnx_intensity_state_id', value: 1, seq: 1116 })
   })
 })

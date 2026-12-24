@@ -13,6 +13,8 @@ Signal K server plugin that acts as a Garmin GNX Keypad on NMEA 2000, allowing c
 - **Page navigation** — up/down on the active display
 - **Display selection** — cycle between GNX displays in the group
 - **Power control** — sleep/wake
+- **Backlight** — keypad-style backlight button (full → dim → off) and the dim brightness (10–100% in 10% steps)
+- **Color mode** — white, red, green, blue, orange, amber, magenta
 - **Auto-discovery** — group ID, display count, keypad fingerprint, and per-property counters are all discovered automatically from bus traffic
 - **Embeddable webapp** — dark-themed UI matching the physical keypad, embedded in the Signal K admin UI via Module Federation
 
@@ -21,15 +23,15 @@ Signal K server plugin that acts as a Garmin GNX Keypad on NMEA 2000, allowing c
 Sends Garmin proprietary NMEA 2000 messages:
 
 - **PGN 61184** — single-frame button events (preset select/save, page navigation)
-- **PGN 126720** — fast-packet property commands (display selection, sleep/wake)
+- **PGN 126720** — fast-packet property commands (display selection, sleep/wake, backlight, brightness, color)
 
-Property commands use a per-property sequence counter and a keypad fingerprint that must match what the displays have stored. On first use, the plugin sends a command that the display rejects (NACK), discovers the correct counter and fingerprint from the rejection, then retries with corrected values.
+Property commands use a per-property sequence counter and a fingerprint of a device known to the group. On first use, the plugin sends a command that the display rejects (NACK), discovers the correct counter and fingerprint from the rejection, then retries with corrected values.
 
 See [PROTOCOL.md](PROTOCOL.md) for detailed protocol documentation.
 
 ## Prerequisites
 
-- Signal K server with an NMEA 2000 gateway (e.g. Actisense NGT-1, Yacht Devices YDWG-02). Counter/fingerprint sync from raw frames only works with Actisense-format input; other gateways rely on the canboatjs-decoded payload, which may be truncated.
+- Signal K server with an NMEA 2000 gateway (e.g. Actisense NGT-1, Yacht Devices YDWG-02, SocketCAN).
 - One or more Garmin GNX displays configured in a group
 
 > **Note:** The displays may need to have been grouped with a real Garmin GNX Keypad at least once before this plugin can control them. The group binding token and fingerprint are persisted in display NVM during initial pairing — without a prior pairing, these values may not exist for the plugin to discover. This is speculative and has not been confirmed.
@@ -56,6 +58,12 @@ All endpoints at `/plugins/signalk-garmin-keypad/`:
 | POST | `/display/cycle` | `{ "direction": "up" \| "down" }` |
 | POST | `/display/select` | `{ "index": 0-255 }` |
 | POST | `/power` | `{ "action": "sleep" \| "wake" }` |
+| POST | `/backlight` | `{ "level": 0-2 }` (0 = full, 1 = dim, 2 = off) |
+| POST | `/backlight/cycle` | — (full → dim → off → full, like the keypad button) |
+| POST | `/brightness` | `{ "percent": 10-100 }` in steps of 10; also switches the backlight to dim |
+| POST | `/color` | `{ "color": 0-6 }` (white, red, green, blue, orange, amber, magenta) |
+
+`GET /state` returns `sleeping`, `displayCount`, `activeDisplay`, and `backlight`, `brightness`, `color`. The last three are `null` until the plugin has seen the value on the bus or set it.
 
 POST endpoints return 503 while the plugin is stopped.
 

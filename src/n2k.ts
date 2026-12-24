@@ -13,6 +13,11 @@ import {
   DEFAULT_PRIO,
   PROP_SLEEP,
   PROP_DISPLAY,
+  PROP_BACKLIGHT,
+  PROP_BRIGHTNESS,
+  PROP_COLOR,
+  BACKLIGHT_LEVELS,
+  COLORS,
   SLEEP,
   WAKE,
   buildPropertyHeader
@@ -145,7 +150,8 @@ export function resetDiscovery(): void {
 }
 
 // Decodes the 2- or 3-byte counter varint; null for bytes that are not a valid
-// counter encoding (bad continuation bits or a low nibble other than 0xe).
+// varint. The low nibble is not part of the counter: it identifies the writer
+// (0xe for keypads, other values for displays changing a setting from their menu).
 export function decodeCounter(...bytes: number[]): number | null {
   if (bytes.length < 2 || bytes.length > 3) return null
   let v = 0
@@ -154,7 +160,6 @@ export function decodeCounter(...bytes: number[]): number | null {
     if (last ? bytes[i] > 0x7f : bytes[i] < 0x80) return null
     v |= (bytes[i] & 0x7f) << (7 * i)
   }
-  if ((v & 0x0f) !== 0x0e) return null
   return v >> 4
 }
 
@@ -180,11 +185,12 @@ export function ensureCounterAbove(property: string, minSeq: number): void {
   }
 }
 
-// Keypad fingerprint bytes — must match the fingerprint stored on the GNX
-// displays for the property being set.  Displays persist the fingerprint of
-// the last keypad that successfully changed each property and reject commands
-// from a different fingerprint, so it is tracked per property and refreshed
-// from every property message.  A manual config value overrides all of them.
+// Keypad fingerprint bytes. Displays store the fingerprint of the last writer
+// of each property. They accept a fingerprint of any device of the group (a
+// keypad's or a display's, not necessarily the stored one) but reject 00 00.
+// Tracked per property and refreshed from every property message; for a
+// property not seen yet, any learned fingerprint is used. A manual config
+// value overrides all of them.
 const fingerprints = new Map<string, [number, number]>()
 let manualFingerprint: [number, number] | null = null
 
@@ -194,7 +200,7 @@ export function setFingerprint(fp: [number, number], property?: string): void {
 }
 
 function buildTrailing(property: string): Buffer {
-  const fp = manualFingerprint ?? fingerprints.get(property)
+  const fp = manualFingerprint ?? fingerprints.get(property) ?? fingerprints.values().next().value
   const prev = propertyCounters.get(property) ?? -1
   const seq = (prev + 1) & MAX_SEQ
   propertyCounters.set(property, seq)
@@ -250,4 +256,27 @@ export function buildDisplaySelect(index: number, src: number = DEFAULT_SRC): Pg
   return buildPropertyPgn(PROP_DISPLAY, index, src)
 }
 
+export function buildBacklight(level: number, src: number = DEFAULT_SRC): PgnMessage {
+  if (!Number.isInteger(level) || level < 0 || level >= BACKLIGHT_LEVELS) {
+    throw new Error(`Backlight level must be 0-${BACKLIGHT_LEVELS - 1}, got ${level}`)
+  }
+  return buildPropertyPgn(PROP_BACKLIGHT, level, src)
+}
 
+export function isValidBrightness(percent: unknown): percent is number {
+  return Number.isInteger(percent) && (percent as number) >= 10 && (percent as number) <= 100 && (percent as number) % 10 === 0
+}
+
+export function buildBrightness(percent: number, src: number = DEFAULT_SRC): PgnMessage {
+  if (!isValidBrightness(percent)) {
+    throw new Error(`Brightness must be 10-100 in steps of 10, got ${percent}`)
+  }
+  return buildPropertyPgn(PROP_BRIGHTNESS, percent, src)
+}
+
+export function buildColor(color: number, src: number = DEFAULT_SRC): PgnMessage {
+  if (!Number.isInteger(color) || color < 0 || color >= COLORS.length) {
+    throw new Error(`Color must be 0-${COLORS.length - 1}, got ${color}`)
+  }
+  return buildPropertyPgn(PROP_COLOR, color, src)
+}
