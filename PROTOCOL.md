@@ -117,8 +117,10 @@ changes the backlight at once even at level 0, without changing the level. The r
 keypad sends `gnx_intensity_id` then `gnx_intensity_state_id` = 1 when adjusting
 brightness; the plugin does the same.
 
-The brightness shown in a display's own settings menu does not follow
-`gnx_intensity_id` changes made by a keypad (or this plugin); it keeps its old value.
+A display's brightness menu shows the effective level: 100% at level 0, the
+`gnx_intensity_id` percent at level 1. Changing brightness from a display menu sends
+`gnx_intensity_id` and `gnx_intensity_state_id` = 1 under that display's fingerprint,
+one `gnx_intensity_id` per 10% step.
 
 A color change (from a display menu or a keypad) makes every display rebroadcast
 `gnx_intensity_id` with its own fingerprint and writer nibble, until they agree on one.
