@@ -31,6 +31,16 @@ interface PluginState {
   activeDisplay: number;
 }
 
+// canboat emits field Ids (camelCase) by default; fall back to field Names for
+// older parser configurations (useCamelCompat exposes both).
+function readFields(f: any) {
+  return {
+    mfr: f?.manufacturerCode ?? f?.["Manufacturer Code"],
+    cmd: f?.command ?? f?.["Command"],
+    rawPayload: f?.payload ?? f?.["Payload"],
+  };
+}
+
 export default function (app: any) {
   const debug = (...args: any[]) => app.debug(...args)
 
@@ -213,12 +223,10 @@ export default function (app: any) {
 
       const discoveryHandler = (msg: any) => {
         if (msg.pgn !== PGN_FAST) return;
-        const fields = msg.fields;
-        const mfr = fields?.["Manufacturer Code"];
+        const { mfr, cmd, rawPayload } = readFields(msg.fields);
         if (mfr !== 229 && mfr !== "Garmin") return;
-        const cmd = fields?.["Command"];
         if (cmd !== 0xe5 && cmd !== 0xe7) return;
-        const payload = parsePayload(fields?.["Payload"]);
+        const payload = parsePayload(rawPayload);
 
         if (!groupIdDiscovered && payload) {
           const groupId = extractGroupIdFromPayload(payload, cmd);
@@ -246,10 +254,10 @@ export default function (app: any) {
 
       const propHandler = (msg: any) => {
         if (msg.pgn !== PGN_FAST) return;
-        const fields = msg.fields;
-        if (fields?.["Manufacturer Code"] !== 229 && fields?.["Manufacturer Code"] !== "Garmin") return;
-        if (fields?.["Command"] !== 0xe5) return;
-        const prop = parsePropertyPayload(parsePayload(fields?.["Payload"]));
+        const { mfr, cmd, rawPayload } = readFields(msg.fields);
+        if (mfr !== 229 && mfr !== "Garmin") return;
+        if (cmd !== 0xe5) return;
+        const prop = parsePropertyPayload(parsePayload(rawPayload));
         const groupId = getGroupId();
         if (!prop || !groupId || !prop.groupId.equals(groupId)) return;
         syncFromProperty(prop, msg.src, "decoded");

@@ -263,7 +263,7 @@ function propMsg(name, value, seq, fp = [0xf9, 0xa9], group = '80d99efc', src = 
     Buffer.from([0x23, 0x09, 0x01, value]),
     Buffer.from([0x2e, 0x80, 0xb0, fp[0], fp[1], 0x8e + (seq & 7) * 0x10, seq >> 3])
   ])
-  return { pgn: 126720, src, fields: { 'Manufacturer Code': 229, 'Command': 0xe5, 'Payload': payload } }
+  return { pgn: 126720, src, fields: { manufacturerCode: 229, command: 0xe5, payload } }
 }
 
 function trailer(pgn) {
@@ -308,7 +308,7 @@ describe('protocol state handling', () => {
   it('discovers group ID only from messages with a valid GNX header', () => {
     plugin.start({})
     const bad = propMsg('gnx_sleep_mode_id', 1, 5)
-    bad.fields.Payload[0] = 0x09
+    bad.fields.payload[0] = 0x09
     app.emit('N2KAnalyzerOut', bad)
     expect(post('/power', { action: 'sleep' }).statusCode).to.equal(503)
     app.emit('N2KAnalyzerOut', propMsg('gnx_sleep_mode_id', 1, 5))
@@ -353,7 +353,7 @@ describe('protocol state handling', () => {
   it('ignores invalid counter bytes instead of wrapping to 1023', () => {
     plugin.start({ groupId: '80d99efc' })
     const msg = propMsg('gnx_sleep_mode_id', 1, 10)
-    const p = msg.fields.Payload
+    const p = msg.fields.payload
     p[p.length - 2] = 0x00
     app.emit('N2KAnalyzerOut', msg)
     post('/power', { action: 'sleep' })
@@ -363,7 +363,7 @@ describe('protocol state handling', () => {
   it('reads the counter at fixed offsets even with trailing padding', () => {
     plugin.start({ groupId: '80d99efc' })
     const msg = propMsg('gnx_sleep_mode_id', 1, 10)
-    msg.fields.Payload = Buffer.concat([msg.fields.Payload, Buffer.from([0xff, 0xff])])
+    msg.fields.payload = Buffer.concat([msg.fields.payload, Buffer.from([0xff, 0xff])])
     app.emit('N2KAnalyzerOut', msg)
     post('/power', { action: 'sleep' })
     expect(trailer(app.emitted[0]).seq).to.equal(11)
