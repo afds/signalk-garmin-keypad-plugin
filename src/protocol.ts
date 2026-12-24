@@ -33,6 +33,11 @@ export const COLORS = ['white', 'red', 'green', 'blue', 'orange', 'amber', 'mage
 export const SLEEP = 0
 export const WAKE = 1
 
+// Minimum gap between messages the plugin sends. A property command is 7-8 CAN
+// frames; some gateways (an MCP2515 SocketCAN interface defaults to a 10-frame
+// transmit queue) silently drop the tail of a second message sent back to back.
+export const SEND_GAP_MS = 50
+
 // N2K defaults
 export const DEFAULT_SRC = 0
 export const DEFAULT_DST = 255

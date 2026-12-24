@@ -1,5 +1,5 @@
 import {
-  PLUGIN_ID, PGN_FAST, DEFAULT_SRC, PROP_DISP_CNT, PROP_DISPLAY, PROP_SLEEP,
+  PLUGIN_ID, PGN_FAST, DEFAULT_SRC, SEND_GAP_MS, PROP_DISP_CNT, PROP_DISPLAY, PROP_SLEEP,
   PROP_BACKLIGHT, PROP_BRIGHTNESS, PROP_COLOR, BACKLIGHT_LEVELS, BACKLIGHT_DIM, COLORS,
   parseGroupId, parseHexBytes,
 } from "./protocol";
@@ -71,6 +71,9 @@ export default function (app: any) {
   const displayAddresses = new Set<number>();
   const syncedProperties = new Set<string>();
   const propertyValues = new Map<string, number>();
+  // Outgoing messages, sent SEND_GAP_MS apart (see SEND_GAP_MS).
+  const sendQueue: PgnMessage[] = [];
+  let sendTimer: ReturnType<typeof setTimeout> | null = null;
 
   function src(): number {
     return options.sourceAddress ?? DEFAULT_SRC;
@@ -93,8 +96,19 @@ export default function (app: any) {
   }
 
   function emit(pgn: PgnMessage): void {
+    sendQueue.push(pgn);
+    if (!sendTimer) sendNext();
+  }
+
+  function sendNext(): void {
+    const pgn = sendQueue.shift();
+    if (!pgn) {
+      sendTimer = null;
+      return;
+    }
     debug("Sending PGN %d: %j", pgn.pgn, pgn);
     app.emit("nmea2000JsonOut", pgn);
+    sendTimer = setTimeout(sendNext, SEND_GAP_MS);
   }
 
   // Send a property command with lazy discovery retry.
@@ -306,6 +320,9 @@ export default function (app: any) {
       started = false;
       retryTimers.forEach((t) => clearTimeout(t));
       retryTimers.clear();
+      if (sendTimer) clearTimeout(sendTimer);
+      sendTimer = null;
+      sendQueue.length = 0;
       if (n2kDiscoveryListener) {
         app.removeListener("N2KAnalyzerOut", n2kDiscoveryListener);
         n2kDiscoveryListener = null;

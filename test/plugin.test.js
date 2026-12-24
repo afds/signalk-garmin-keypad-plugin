@@ -1,6 +1,8 @@
 const { expect } = require('chai')
 const EventEmitter = require('events')
 const pluginFactory = require('../dist/').default
+const { SEND_GAP_MS } = require('../dist/protocol')
+const wait = (ms) => new Promise(r => setTimeout(r, ms))
 
 function createMockApp() {
   const app = new EventEmitter()
@@ -344,13 +346,14 @@ describe('protocol state handling', () => {
     expect(trailer(app.emitted[0]).fp).to.deep.equal([0xf9, 0xa9])
   })
 
-  it('tracks fingerprint per property and ignores other groups', () => {
+  it('tracks fingerprint per property and ignores other groups', async () => {
     plugin.start({ groupId: '80d99efc' })
     app.emit('N2KAnalyzerOut', propMsg('gnx_sleep_mode_id', 1, 40, [0x11, 0x22]))
     app.emit('N2KAnalyzerOut', propMsg('gnx_selected_disp', 0, 70, [0x33, 0x44]))
     app.emit('N2KAnalyzerOut', propMsg('gnx_selected_disp', 0, 900, [0x55, 0x66], 'deadbeef'))
     post('/power', { action: 'sleep' })
     post('/display/select', { index: 1 })
+    await wait(SEND_GAP_MS * 2)
     expect(trailer(app.emitted[0])).to.deep.equal({ fp: [0x11, 0x22], seq: 41 })
     expect(trailer(app.emitted[1])).to.deep.equal({ fp: [0x33, 0x44], seq: 71 })
   })
@@ -457,10 +460,11 @@ describe('backlight and color', () => {
     expect(state()).to.include({ backlight: 1, brightness: 70, color: 3 })
   })
 
-  it('sets backlight level and color', () => {
+  it('sets backlight level and color', async () => {
     plugin.start({ groupId: '80d99efc' })
     expect(post('/backlight', { level: 2 }).body).to.deep.equal({ ok: true, level: 2 })
     expect(post('/color', { color: 5 }).body).to.deep.equal({ ok: true, color: 5 })
+    await wait(SEND_GAP_MS * 2)
     expect(app.emitted.map(sentValue)).to.deep.equal([
       { name: 'gnx_intensity_state_id', value: 2 },
       { name: 'gnx_color_id', value: 5 }
@@ -468,15 +472,37 @@ describe('backlight and color', () => {
     expect(state()).to.include({ backlight: 2, color: 5 })
   })
 
-  it('setting brightness also switches the backlight to dim, like the keypad', () => {
+  it('setting brightness also switches the backlight to dim, like the keypad', async () => {
     plugin.start({ groupId: '80d99efc' })
     app.emit('N2KAnalyzerOut', propMsg('gnx_intensity_state_id', 0, 10))
     expect(post('/brightness', { percent: 40 }).body).to.deep.equal({ ok: true, percent: 40 })
+    await wait(SEND_GAP_MS * 2)
     expect(app.emitted.map(sentValue)).to.deep.equal([
       { name: 'gnx_intensity_id', value: 40 },
       { name: 'gnx_intensity_state_id', value: 1 }
     ])
     expect(state()).to.include({ backlight: 1, brightness: 40 })
+  })
+
+  it('spaces consecutive messages so a small CAN transmit queue does not drop frames', async () => {
+    plugin.start({ groupId: '80d99efc' })
+    app.emit('N2KAnalyzerOut', propMsg('gnx_intensity_state_id', 0, 10))
+    const times = []
+    app.on('nmea2000JsonOut', () => times.push(Date.now()))
+    post('/brightness', { percent: 40 })
+    expect(app.emitted).to.have.length(1) // first message goes out at once
+    await wait(SEND_GAP_MS * 2)
+    expect(app.emitted).to.have.length(2)
+    expect(times[1] - times[0]).to.be.at.least(SEND_GAP_MS - 5)
+  })
+
+  it('drops queued messages on stop', async () => {
+    plugin.start({ groupId: '80d99efc' })
+    app.emit('N2KAnalyzerOut', propMsg('gnx_intensity_state_id', 0, 10))
+    post('/brightness', { percent: 40 })
+    plugin.stop()
+    await wait(SEND_GAP_MS * 2)
+    expect(app.emitted).to.have.length(1)
   })
 
   it('does not resend the dim level when the backlight is already dim', () => {
