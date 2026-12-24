@@ -4,7 +4,7 @@ export interface KeypadState {
   sleeping: boolean
   displayCount: number
   activeDisplay: number
-  backlight: number | null   // 0 = 100%, 1 = 50%, 2 = off; null until seen on the bus
+  backlight: number | null   // 0 = full, 1 = dim (to brightness), 2 = off; null until seen on the bus
   brightness: number | null  // percent, 10-100; null until seen on the bus
   color: number | null       // index into COLORS; null until seen on the bus
 }
@@ -20,7 +20,7 @@ export const COLORS = [
   { name: 'Magenta', css: '#d81b60' }
 ]
 
-export const BACKLIGHT_LABELS = ['100%', '50%', 'Off']
+export const BACKLIGHT_LABELS = ['full', 'dim', 'off']
 
 // Throws with the server's {error} message, or the HTTP status for non-JSON (e.g. 401 HTML) bodies.
 async function checked(res: Response): Promise<Response> {

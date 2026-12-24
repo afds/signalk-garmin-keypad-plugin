@@ -457,20 +457,36 @@ describe('backlight and color', () => {
     expect(state()).to.include({ backlight: 1, brightness: 70, color: 3 })
   })
 
-  it('sets backlight level, brightness and color', () => {
+  it('sets backlight level and color', () => {
     plugin.start({ groupId: '80d99efc' })
     expect(post('/backlight', { level: 2 }).body).to.deep.equal({ ok: true, level: 2 })
-    expect(post('/brightness', { percent: 40 }).body).to.deep.equal({ ok: true, percent: 40 })
     expect(post('/color', { color: 5 }).body).to.deep.equal({ ok: true, color: 5 })
     expect(app.emitted.map(sentValue)).to.deep.equal([
       { name: 'gnx_intensity_state_id', value: 2 },
-      { name: 'gnx_intensity_id', value: 40 },
       { name: 'gnx_color_id', value: 5 }
     ])
-    expect(state()).to.include({ backlight: 2, brightness: 40, color: 5 })
+    expect(state()).to.include({ backlight: 2, color: 5 })
   })
 
-  it('cycles backlight 100% -> 50% -> off -> 100% like the keypad button', () => {
+  it('setting brightness also switches the backlight to dim, like the keypad', () => {
+    plugin.start({ groupId: '80d99efc' })
+    app.emit('N2KAnalyzerOut', propMsg('gnx_intensity_state_id', 0, 10))
+    expect(post('/brightness', { percent: 40 }).body).to.deep.equal({ ok: true, percent: 40 })
+    expect(app.emitted.map(sentValue)).to.deep.equal([
+      { name: 'gnx_intensity_id', value: 40 },
+      { name: 'gnx_intensity_state_id', value: 1 }
+    ])
+    expect(state()).to.include({ backlight: 1, brightness: 40 })
+  })
+
+  it('does not resend the dim level when the backlight is already dim', () => {
+    plugin.start({ groupId: '80d99efc' })
+    app.emit('N2KAnalyzerOut', propMsg('gnx_intensity_state_id', 1, 10))
+    post('/brightness', { percent: 40 })
+    expect(app.emitted.map(sentValue)).to.deep.equal([{ name: 'gnx_intensity_id', value: 40 }])
+  })
+
+  it('cycles backlight full -> dim -> off -> full like the keypad button', () => {
     plugin.start({ groupId: '80d99efc' })
     app.emit('N2KAnalyzerOut', propMsg('gnx_intensity_state_id', 1, 10))
     expect(post('/backlight/cycle', {}).body).to.deep.equal({ ok: true, level: 2 })
@@ -478,7 +494,7 @@ describe('backlight and color', () => {
     expect(post('/backlight/cycle', {}).body).to.deep.equal({ ok: true, level: 1 })
   })
 
-  it('cycles from 100% when the backlight level is unknown', () => {
+  it('cycles from full when the backlight level is unknown', () => {
     plugin.start({ groupId: '80d99efc' })
     expect(post('/backlight/cycle', {}).body).to.deep.equal({ ok: true, level: 1 })
   })

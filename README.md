@@ -13,7 +13,7 @@ Signal K server plugin that acts as a Garmin GNX Keypad on NMEA 2000, allowing c
 - **Page navigation** — up/down on the active display
 - **Display selection** — cycle between GNX displays in the group
 - **Power control** — sleep/wake
-- **Backlight** — keypad-style backlight button (100% → 50% → off) and display brightness (10–100% in 10% steps)
+- **Backlight** — keypad-style backlight button (full → dim → off) and the dim brightness (10–100% in 10% steps)
 - **Color mode** — white, red, green, blue, orange, amber, magenta
 - **Auto-discovery** — group ID, display count, keypad fingerprint, and per-property counters are all discovered automatically from bus traffic
 - **Embeddable webapp** — dark-themed UI matching the physical keypad, embedded in the Signal K admin UI via Module Federation
@@ -58,9 +58,9 @@ All endpoints at `/plugins/signalk-garmin-keypad/`:
 | POST | `/display/cycle` | `{ "direction": "up" \| "down" }` |
 | POST | `/display/select` | `{ "index": 0-255 }` |
 | POST | `/power` | `{ "action": "sleep" \| "wake" }` |
-| POST | `/backlight` | `{ "level": 0-2 }` (0 = 100%, 1 = 50%, 2 = off) |
-| POST | `/backlight/cycle` | — (100% → 50% → off → 100%, like the keypad button) |
-| POST | `/brightness` | `{ "percent": 10-100 }` in steps of 10 |
+| POST | `/backlight` | `{ "level": 0-2 }` (0 = full, 1 = dim, 2 = off) |
+| POST | `/backlight/cycle` | — (full → dim → off → full, like the keypad button) |
+| POST | `/brightness` | `{ "percent": 10-100 }` in steps of 10; also switches the backlight to dim |
 | POST | `/color` | `{ "color": 0-6 }` (white, red, green, blue, orange, amber, magenta) |
 
 `GET /state` returns `sleeping`, `displayCount`, `activeDisplay`, and `backlight`, `brightness`, `color`. The last three are `null` until the plugin has seen the value on the bus or set it.

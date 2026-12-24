@@ -102,16 +102,26 @@ For 17-char names (`gnx_sleep_mode_id`, `gnx_selected_disp`): 46 bytes.
 | `gnx_sleep_mode_id` | 0 = sleep, 1 = wake | Display power control |
 | `gnx_selected_disp` | 0-based display index | Active display selection |
 | `gnx_disp_cnt` | integer (e.g. 3 for 3 displays) | Display count (broadcast by displays, not set by keypad) |
-| `gnx_intensity_state_id` | 0 = 100%, 1 = 50%, 2 = off | Keypad backlight button; each short press cycles 0 → 1 → 2 → 0 |
-| `gnx_intensity_id` | percent, 10–100 in steps of 10 | Display brightness, as set from the display menu. Independent of `gnx_intensity_state_id` |
+| `gnx_intensity_state_id` | 0 = full, 1 = dim, 2 = off | Keypad backlight button; each short press cycles 0 → 1 → 2 → 0. Dim is the `gnx_intensity_id` percent |
+| `gnx_intensity_id` | percent, 10–100 in steps of 10 | Backlight brightness: applied at once whatever the level, and the level used by dim |
 | `gnx_color_id` | see below | Display color mode |
 | `gnx_custon_color_id` | multi-byte RGB (spelled this way by the firmware) | Custom color for `gnx_color_id` = 7. Not decoded, not supported by this plugin |
 
 `gnx_color_id` values (confirmed on hardware): 0 = white, 1 = red, 2 = green, 3 = blue,
 4 = orange, 5 = amber, 6 = magenta, 7 = custom.
 
-Changing the color from a display menu also makes the displays rebroadcast
-`gnx_intensity_id`.
+Backlight behavior (verified on hardware): level 0 is full brightness whatever
+`gnx_intensity_id` says, level 2 is off, and level 1 uses the `gnx_intensity_id` percent,
+so with brightness at 100% level 1 looks the same as full. Setting `gnx_intensity_id`
+changes the backlight at once even at level 0, without changing the level. The real
+keypad sends `gnx_intensity_id` then `gnx_intensity_state_id` = 1 when adjusting
+brightness; the plugin does the same.
+
+The brightness shown in a display's own settings menu does not follow
+`gnx_intensity_id` changes made by a keypad (or this plugin); it keeps its old value.
+
+A color change (from a display menu or a keypad) makes every display rebroadcast
+`gnx_intensity_id` with its own fingerprint and writer nibble, until they agree on one.
 
 #### Trailing signature (7 or 9 bytes)
 

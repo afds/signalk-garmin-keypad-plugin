@@ -174,7 +174,7 @@ export function Keypad() {
     const percent = Math.min(100, Math.max(10, current + delta))
     try {
       const result = await setBrightness(percent)
-      setState(prev => prev ? { ...prev, brightness: result.percent } : prev)
+      setState(prev => prev ? { ...prev, brightness: result.percent, backlight: 1 } : prev)
       showFeedback(`Brightness ${result.percent}%`)
     } catch (err) {
       handleError(err)
@@ -214,7 +214,7 @@ export function Keypad() {
           <button
             className="keypad-btn power-btn backlight-btn"
             onClick={handleBacklightCycle}
-            aria-label="Backlight (100% / 50% / off)"
+            aria-label="Backlight (full / dim / off)"
             title={state.backlight === null ? 'Backlight' : `Backlight ${BACKLIGHT_LABELS[state.backlight]}`}
           >
             <svg viewBox="0 0 24 24" width="22" height="22">

@@ -1,6 +1,6 @@
 import {
   PLUGIN_ID, PGN_FAST, DEFAULT_SRC, PROP_DISP_CNT, PROP_DISPLAY, PROP_SLEEP,
-  PROP_BACKLIGHT, PROP_BRIGHTNESS, PROP_COLOR, BACKLIGHT_LEVELS, COLORS,
+  PROP_BACKLIGHT, PROP_BRIGHTNESS, PROP_COLOR, BACKLIGHT_LEVELS, BACKLIGHT_DIM, COLORS,
   parseGroupId, parseHexBytes,
 } from "./protocol";
 import {
@@ -37,7 +37,7 @@ interface PluginState {
   sleeping: boolean;
   displayCount: number;
   activeDisplay: number;
-  backlight: number | null;   // 0 = 100%, 1 = 50%, 2 = off; null until seen on the bus
+  backlight: number | null;   // 0 = full, 1 = dim (to brightness), 2 = off; null until seen on the bus
   brightness: number | null;  // percent; null until seen on the bus
   color: number | null;       // index into COLORS; null until seen on the bus
 }
@@ -436,13 +436,13 @@ export default function (app: any) {
       router.post("/backlight", (req: any, res: any) => {
         const level = req.body?.level;
         if (typeof level !== "number" || !Number.isInteger(level) || level < 0 || level >= BACKLIGHT_LEVELS) {
-          return res.status(400).json({ error: `level must be an integer 0-${BACKLIGHT_LEVELS - 1} (0 = 100%, 1 = 50%, 2 = off)` });
+          return res.status(400).json({ error: `level must be an integer 0-${BACKLIGHT_LEVELS - 1} (0 = full, 1 = dim, 2 = off)` });
         }
         if (!getGroupId()) return noGroup(res);
         setBacklight(level, res);
       });
 
-      // Same as the keypad's backlight button: 100% -> 50% -> off -> 100%.
+      // Same as the keypad's backlight button: full -> dim -> off -> full.
       router.post("/backlight/cycle", (_req: any, res: any) => {
         if (!getGroupId()) return noGroup(res);
         const current = propertyValues.get(PROP_BACKLIGHT) ?? 0;
@@ -457,6 +457,12 @@ export default function (app: any) {
         if (!getGroupId()) return noGroup(res);
         emitWithRetry(() => buildBrightness(percent, src()), PROP_BRIGHTNESS);
         propertyValues.set(PROP_BRIGHTNESS, percent);
+        // Like the keypad: a brightness change also selects the dim level, so the
+        // backlight button then cycles dim -> off -> full -> dim at this brightness.
+        if (propertyValues.get(PROP_BACKLIGHT) !== BACKLIGHT_DIM) {
+          emitWithRetry(() => buildBacklight(BACKLIGHT_DIM, src()), PROP_BACKLIGHT);
+          propertyValues.set(PROP_BACKLIGHT, BACKLIGHT_DIM);
+        }
         res.json({ ok: true, percent });
       });
 
