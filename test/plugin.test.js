@@ -268,6 +268,11 @@ function propMsg(name, value, seq, fp = [0xf9, 0xa9], group = '80d99efc', src = 
 
 function trailer(pgn) {
   const p = pgn['Payload']
+  if (p[p.length - 9] === 0x2f && p[p.length - 8] === 0x07) {
+    const t = p.slice(p.length - 9)
+    const v = (t[6] & 0x7f) | ((t[7] & 0x7f) << 7) | (t[8] << 14)
+    return { fp: [t[4], t[5]], seq: v >> 4 }
+  }
   const t = p.slice(p.length - 7)
   return { fp: [t[3], t[4]], seq: (t[6] << 3) | ((t[5] - 0x8e) >> 4) }
 }
@@ -348,6 +353,20 @@ describe('protocol state handling', () => {
     post('/display/select', { index: 1 })
     expect(trailer(app.emitted[0])).to.deep.equal({ fp: [0x11, 0x22], seq: 41 })
     expect(trailer(app.emitted[1])).to.deep.equal({ fp: [0x33, 0x44], seq: 71 })
+  })
+
+  it('syncs from a display NACK with a counter above 1023 (2f 07 trailer)', () => {
+    plugin.start({ groupId: '80d99efc' })
+    // Exact gnx_selected_disp broadcast captured from the live displays.
+    const payload = Buffer.concat([
+      Buffer.from('080a0a0501030d80d99efc081f12', 'hex'),
+      Buffer.from('gnx_selected_disp\0', 'ascii'),
+      Buffer.from('230901022f07e4b1f9a9fe8101', 'hex')
+    ])
+    app.emit('N2KAnalyzerOut', { pgn: 126720, src: 8, fields: { manufacturerCode: 229, command: 0xe5, payload } })
+    expect(state().activeDisplay).to.equal(2)
+    post('/display/select', { index: 0 })
+    expect(trailer(app.emitted[0])).to.deep.equal({ fp: [0xf9, 0xa9], seq: 1040 })
   })
 
   it('ignores invalid counter bytes instead of wrapping to 1023', () => {

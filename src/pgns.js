@@ -379,7 +379,7 @@ module.exports = {
           BitLength: 384,
           BitOffset: 24,
           BitStart: 0,
-          FieldType: 'Binary data',
+          FieldType: 'BINARY',
           Signed: false
         }
       ]
@@ -449,7 +449,7 @@ module.exports = {
           BitLength: 112,
           BitOffset: 24,
           BitStart: 0,
-          FieldType: 'Binary data',
+          FieldType: 'BINARY',
           Signed: false
         }
       ]
